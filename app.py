@@ -2,8 +2,8 @@
 
 # -------------------------- PPCA/UnB — Ames Housing
 # -------------------------- REGRESSÃO (OLS/Ridge/Lasso/Robusta) em SalePrice / Preço de venda
-# -------------------------- Seleção de 3 características exatas ou 3 configurações pré-definidas (A/B/C),
-# -------------------------- preservando marcador/imagem do topo, rodapé e mapeamento EN↔PT do app anovaimob.
+# -------------------------- Seleção de 3 características exatas ou 3 configurações pré-definidas (A…G),
+# -------------------------- preservando marcador/rodapé e mapeamento EN↔PT do app anovaimob.
 
 import os, io, math, re, unicodedata, traceback
 from typing import Optional, List, Tuple, Dict
@@ -127,6 +127,32 @@ def _norm(s: str) -> str:
     s = s.lower()
     s = re.sub(r"[^a-z0-9]+", "", s)
     return s
+
+# Helpers de apresentação
+def _round_float(x, nd=3):
+    try:
+        return float(round(float(x), nd))
+    except Exception:
+        return x
+
+def _fmt_metric(v, nd=3):
+    if v is None or (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
+        return "-"
+    try:
+        return f"{float(v):.{nd}f}"
+    except Exception:
+        return str(v)
+
+def _prettify_feature_name(raw: str, cat_cols: List[str]) -> str:
+    # NUM::X -> "X (num)"
+    if raw.startswith("NUM::"):
+        return raw[5:] + " (num)"
+    # Cat OH: "Col_Valor" -> "Col = Valor"
+    for c in cat_cols:
+        prefix = c + "_"
+        if raw.startswith(prefix):
+            return f"{c} = {raw[len(prefix):]}"
+    return raw
 
 # --------------------------
 # TARGET — detecção (aliases EN↔PT) — inclui seu CSV
@@ -504,9 +530,11 @@ def ajustar_regressao(
         plt.title("Resíduos vs Ajustados (teste)")
         res_np = _fig_to_numpy(fig_res)
 
+        # QQ-plot (agora com ax explícito)
         fig_qq = plt.figure(figsize=(5.0, 5.0))
-        sm.ProbPlot(resid).qqplot(line="s")
-        plt.title("Q-Q Plot dos Resíduos (teste)")
+        ax = fig_qq.add_subplot(111)
+        sm.ProbPlot(resid).qqplot(line="45", ax=ax)
+        ax.set_title("Q-Q Plot dos Resíduos (teste)")
         qq_np = _fig_to_numpy(fig_qq)
 
         # Breusch-Pagan, Durbin-Watson, Shapiro
@@ -534,7 +562,49 @@ def ajustar_regressao(
         summary["DW"] = dw_val
         summary["Shapiro_pvalue"] = sh_v
 
-        # VIF apenas nas numéricas (em treino)
+        # ---------- summary "bonito" p/ a UI ----------
+        summary_view = summary.copy()
+        ren = {
+            "Modelo": "Modelo",
+            "alpha": "alpha",
+            "log_target": "log(1+alvo)",
+            "n_train": "n treino",
+            "n_test": "n teste",
+            "R2_train": "R² (treino)",
+            "R2_test": "R² (teste)",
+            "RMSE_train": "RMSE (treino)",
+            "RMSE_test": "RMSE (teste)",
+            "MAE_train": "MAE (treino)",
+            "MAE_test": "MAE (teste)",
+            "BP_pvalue": "Breusch–Pagan p",
+            "DW": "Durbin–Watson",
+            "Shapiro_pvalue": "Shapiro p"
+        }
+        summary_view = summary_view.rename(columns=ren)[list(ren.values())]
+        for c in ["R² (treino)", "R² (teste)", "Durbin–Watson", "Shapiro p", "Breusch–Pagan p"]:
+            summary_view[c] = summary_view[c].map(lambda v: _fmt_metric(v, 3))
+        for c in ["RMSE (treino)", "RMSE (teste)", "MAE (treino)", "MAE (teste)"]:
+            summary_view[c] = summary_view[c].map(lambda v: _fmt_num_pt(v, 2))
+        if log_target:
+            obs = pd.DataFrame([{
+                "Modelo": "Obs.:",
+                "alpha": "",
+                "log(1+alvo)": "True",
+                "n treino": "",
+                "n teste": "",
+                "R² (treino)": "",
+                "R² (teste)": "",
+                "RMSE (treino)": "RMSE/MAE em log(1+Y)",
+                "RMSE (teste)": "RMSE/MAE em log(1+Y)",
+                "MAE (treino)": "",
+                "MAE (teste)": "",
+                "Breusch–Pagan p": "",
+                "Durbin–Watson": "",
+                "Shapiro p": ""
+            }])
+            summary_view = pd.concat([summary_view, obs], ignore_index=True)
+
+        # VIF (só numéricas) — versão de exibição
         try:
             if len(num_cols) >= 2:
                 X_train_num = pipe.named_steps["pre"].named_transformers_["num"].transform(X_train[num_cols])
@@ -543,8 +613,13 @@ def ajustar_regressao(
                 vif_df = pd.DataFrame({"feature": [], "VIF": []})
         except Exception:
             vif_df = pd.DataFrame({"feature": [], "VIF": []})
+        vif_view = vif_df.copy()
+        if not vif_view.empty:
+            vif_view["Variável"] = vif_view["feature"].map(lambda s: _prettify_feature_name(s, []))
+            vif_view["VIF"] = vif_view["VIF"].map(lambda v: _round_float(v, 3))
+            vif_view = vif_view[["Variável", "VIF"]]
 
-        # Coeficientes (no espaço transformado)
+        # Coeficientes (no espaço transformado) — legíveis e top-k
         coef_rows = []
         try:
             mdl_f = pipe.named_steps["model"]
@@ -559,7 +634,16 @@ def ajustar_regressao(
                     coef_rows.append({"feature": name, "coef": float(val)})
         except Exception:
             pass
-        coef_df = pd.DataFrame(coef_rows).sort_values("coef", key=lambda s: s.abs(), ascending=False).reset_index(drop=True)
+
+        coef_df = pd.DataFrame(coef_rows)
+        if not coef_df.empty:
+            coef_df["Variável"] = coef_df["feature"].map(lambda s: _prettify_feature_name(s, cat_cols))
+            coef_df["Coeficiente"] = coef_df["coef"].map(lambda v: _round_float(v, 6))
+            coef_view = coef_df.sort_values("coef", key=lambda s: s.abs(), ascending=False)[
+                ["Variável", "Coeficiente"]
+            ].head(25).reset_index(drop=True)
+        else:
+            coef_view = pd.DataFrame(columns=["Variável", "Coeficiente"])
 
         # Interpretação curta
         dicas = []
@@ -582,9 +666,10 @@ def ajustar_regressao(
             interp.extend(dicas)
         if log_target:
             interp.append("*Obs.: coeficientes no espaço log(1+Y) sugerem impactos percentuais aproximados.*")
+            interp.append("*Métricas de erro (RMSE/MAE) estão no espaço log(1+Y).*")
         interp_md = "\n".join(interp)
 
-        # Significância da interação (caso num×num; categóricas geram múltiplos termos)
+        # Significância da interação (num×num; categóricas se repartem em dummies)
         inter_sig_md = ""
         try:
             if inter_col is not None:
@@ -617,7 +702,7 @@ def ajustar_regressao(
         except Exception:
             inter_sig_md = ""
 
-        return "", res_np, qq_np, summary, vif_df, interp_md, coef_df, inter_sig_md
+        return "", res_np, qq_np, summary_view, vif_view, interp_md, coef_view, inter_sig_md
 
     except Exception as e:
         return _msg_err(f"Erro na regressão: {e}\n{traceback.format_exc()}"), None, None, pd.DataFrame(), pd.DataFrame(), "", pd.DataFrame(), ""
@@ -834,7 +919,7 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
                 out_vif = gr.Dataframe(label="VIF (numéricas)", wrap=True)
 
             # ▼▼▼ Coeficientes e significância da interação ▼▼▼
-            out_coef = gr.Dataframe(label="Coeficientes (no espaço transformado)", wrap=True)
+            out_coef = gr.Dataframe(label="Coeficientes (no espaço transformado) — Top 25", wrap=True)
             inter_sig = gr.Markdown()
 
     # Clique do botão principal
