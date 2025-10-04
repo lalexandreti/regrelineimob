@@ -34,11 +34,11 @@ from statsmodels.stats.outliers_influence import variance_inflation_factor
 # =========================
 # Caminhos e configurações
 # =========================
-ASSET_MARKER = "assets/marker.svg"
-ASSET_HERO   = "assets/hero.jpg"
+ASSET_MARKER = "assets/MARCADOR.png"
+ASSET_HERO   = "assets/logo_ppca.png"
 
-DATA_EN = "data/ames_en.csv"
-DATA_PT = "data/ames_pt.csv"
+DATA_EN = "data/ames.csv"
+DATA_PT = "data/ames_traduzido.csv"
 
 TARGET_EN = "SalePrice"
 TARGET_PT = "PrecoVenda"  # ajuste ao seu CSV traduzido
@@ -332,7 +332,7 @@ em **duas versões da base**: *original (EN)* e *traduzida (PT)*.
 Alinhei o fluxo ao seu **ANOVA app**: há **presets A/B/C** de preditores e a mesma organização visual.
 
 **Como usar**
-1. Escolha a **língua da base** (EN/PT). Por padrão, os CSVs locais são carregados de `data/ames_en.csv` e `data/ames_pt.csv`.
+1. Escolha a **língua da base** (EN/PT). Por padrão, os CSVs locais são carregados de `data/ames.csv` e `data/ames_traduzido.csv`.
 2. Opcionalmente, faça **upload** de um CSV.
 3. Selecione **preditores** manualmente ou use os **botões de presets**.
 4. (Opcional) Escolha dois preditores para criar **interação**.
