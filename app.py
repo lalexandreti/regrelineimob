@@ -129,13 +129,14 @@ def _norm(s: str) -> str:
     return s
 
 # --------------------------
-# TARGET — detecção (mesmos aliases do anovaimob)
+# TARGET — detecção (aliases EN↔PT) — inclui seu CSV
 # --------------------------
 
 TARGET_ALIASES = [
     "SalePrice", "Sale Price", "Sale_Price",
     "PrecoVenda", "PreçoVenda", "Preço_Venda", "Preco_Venda",
     "Preco de Venda", "Preço de Venda", "ValorVenda", "Valor_Venda",
+    "preco_venda_usd"  # alvo do ames_traduzido.csv
 ]
 
 def detectar_target(df: pd.DataFrame) -> Optional[str]:
@@ -151,54 +152,79 @@ def detectar_target(df: pd.DataFrame) -> Optional[str]:
     return None
 
 # --------------------------
-# MAPEAMENTO DE TRADUÇÃO — reaproveitado do anovaimob
+# MAPEAMENTO DE TRADUÇÃO — reaproveitado e expandido com nomes REAIS do seu CSV
 # --------------------------
 
 FEATURE_ALIASES: Dict[str, List[str]] = {
     # Localização
-    "Bairro": ["Neighborhood", "Bairro", "Bairros"],
+    "Bairro": ["Neighborhood", "Bairro", "Bairros", "bairro"],
+
     # Garagem
-    "Tipo de Garagem": ["GarageType", "TipoGaragem", "Tipo de Garagem"],
-    "Acabamento da Garagem": ["GarageFinish", "AcabamentoGaragem", "Acabamento da Garagem"],
-    "Condição da Garagem": ["GarageCond", "CondicaoGaragem", "CondiçãoGaragem", "Condição da Garagem"],
-    "Qualidade da Garagem": ["GarageQual", "QualidadeGaragem", "Qualidade da Garagem"],
+    "Tipo de Garagem": ["GarageType", "TipoGaragem", "Tipo de Garagem", "tipo_garagem"],
+    "Acabamento da Garagem": ["GarageFinish", "AcabamentoGaragem", "Acabamento da Garagem", "acabamento_garagem"],
+    "Condição da Garagem": ["GarageCond", "CondicaoGaragem", "CondiçãoGaragem", "Condição da Garagem", "condicao_garagem"],
+    "Qualidade da Garagem": ["GarageQual", "QualidadeGaragem", "Qualidade da Garagem", "qualidade_garagem"],
+    "Garagem (carros)": ["GarageCars", "garagem_carros"],
+
     # Lareira
-    "Qualidade da Lareira": ["FireplaceQu", "QualidadeLareira", "Qualidade da Lareira"],
+    "Qualidade da Lareira": ["FireplaceQu", "QualidadeLareira", "Qualidade da Lareira", "qualidade_lareira"],
+
     # Condição/qualidade geral
-    "Condição Geral": ["OverallCond", "Overall Cond", "CondicaoGeral", "CondiçãoGeral", "Condição Geral"],
-    "Qualidade Geral": ["OverallQual", "Overall Qual", "QualidadeGeral", "Qualidade Geral"],
+    "Condição Geral": ["OverallCond", "Overall Cond", "CondicaoGeral", "CondiçãoGeral", "Condição Geral", "condicao_geral_1a10"],
+    "Qualidade Geral": ["OverallQual", "Overall Qual", "QualidadeGeral", "Qualidade Geral", "qualidade_geral_1a10"],
+
     # Estilo/Tipo construção
-    "Estilo da Casa": ["HouseStyle", "House Style", "EstiloCasa", "Estilo da Casa"],
-    "Tipo de Construção": ["BldgType", "Bldg Type", "TipoConstrucao", "Tipo de Construção"],
+    "Estilo da Casa": ["HouseStyle", "House Style", "EstiloCasa", "Estilo da Casa", "estilo_casa"],
+    "Tipo de Construção": ["BldgType", "Bldg Type", "TipoConstrucao", "Tipo de Construção", "tipo_construcao"],
+
     # Sistemas e outros
-    "Ar Condicionado Central": ["CentralAir", "ArCondicionadoCentral", "Ar Condicionado Central"],
-    "Fundação": ["Foundation", "Fundacao", "Fundação"],
-    "Aquecimento": ["Heating", "Aquecimento"],
-    "Elétrica": ["Electrical", "Eletrica", "Elétrica"],
+    "Ar Condicionado Central": ["CentralAir", "ArCondicionadoCentral", "Ar Condicionado Central", "ar_condicionado_central"],
+    "Fundação": ["Foundation", "Fundacao", "Fundação", "fundacao"],
+    "Aquecimento": ["Heating", "Aquecimento", "aquecimento"],
+    "Qualidade do Aquecimento": ["qualidade_aquecimento"],
+    "Elétrica": ["Electrical", "Eletrica", "Elétrica", "sistema_eletrico"],
+
     # Materiais / exterior
-    "Material Exterior (1)": ["Exterior1st", "MaterialExterior1", "RevestimentoExterno1", "Material Exterior 1"],
-    "Material Exterior (2)": ["Exterior2nd", "MaterialExterior2", "RevestimentoExterno2", "Material Exterior 2"],
-    "Material da Fachada": ["MasVnrType", "TipoRevestimentoAlvenaria", "Material de Alvenaria"],
+    "Material Exterior (1)": ["Exterior1st", "MaterialExterior1", "RevestimentoExterno1", "Material Exterior 1", "revestimento_externo_1"],
+    "Material Exterior (2)": ["Exterior2nd", "MaterialExterior2", "RevestimentoExterno2", "Material Exterior 2", "revestimento_externo_2"],
+    "Material da Fachada": ["MasVnrType", "TipoRevestimentoAlvenaria", "Material de Alvenaria", "tipo_revest_mas"],
+
     # Telhado
-    "Tipo de Telhado": ["RoofStyle", "EstiloTelhado", "Tipo de Cobertura"],
-    "Material do Telhado": ["RoofMatl", "MaterialTelhado", "Material da Cobertura"],
+    "Tipo de Telhado": ["RoofStyle", "EstiloTelhado", "Tipo de Cobertura", "Tipo da Cobertura", "estilo_telhado"],
+    "Material do Telhado": ["RoofMatl", "MaterialTelhado", "Material da Cobertura", "material_telhado"],
+
     # Porão / Cozinha
-    "Qualidade da Cozinha": ["KitchenQual", "QualidadeCozinha"],
-    "Qualidade do Porão": ["BsmtQual", "QualidadePorão", "QualidadePorao"],
-    "Condição do Porão": ["BsmtCond", "CondicaoPorao", "CondiçãoPorão"],
-    "Exposição do Porão": ["BsmtExposure", "ExposicaoPorao", "ExposiçãoPorão"],
+    "Cozinhas (solo)": ["Kitchens", "cozinhas_solo"],
+    "Qualidade da Cozinha": ["KitchenQual", "QualidadeCozinha", "qualidade_cozinha"],
+    "Qualidade do Porão": ["BsmtQual", "QualidadePorão", "QualidadePorao", "qualidade_porao"],
+    "Condição do Porão": ["BsmtCond", "CondicaoPorao", "CondiçãoPorão", "condicao_porao"],
+    "Exposição do Porão": ["BsmtExposure", "ExposicaoPorao", "ExposiçãoPorão", "exposicao_porao"],
+
     # Lote / Zona
-    "Forma do Lote": ["LotShape", "FormaLote"],
-    "Configuração do Lote": ["LotConfig", "ConfiguracaoLote"],
-    "Zoneamento": ["MSZoning", "Zoneamento"],
-    # Via pública / beco
-    "Condição da Rua": ["Street", "Rua", "TipoRua"],
-    "Condição do Beco": ["Alley", "Beco"],
-    # Quartis (criadas aqui se necessário)
+    "Forma do Lote": ["LotShape", "FormaLote", "formato_lote"],
+    "Configuração do Lote": ["LotConfig", "ConfiguracaoLote", "configuracao_lote"],
+    "Zoneamento": ["MSZoning", "Zoneamento", "zoneamento_municipal"],
+    "Tipo de Rua": ["Street", "tipo_rua_acesso"],
+    "Tipo de Beco": ["Alley", "tipo_beco_acesso"],
+
+    # Quartis (criadas no carregamento)
     "Ano de Construção (Q1..Q4)": ["YearBuilt_Q"],
     "Ano de Reforma (Q1..Q4)": ["YearRemodAdd_Q"],
+
+    # ▼▼▼ Novas etiquetas úteis (numéricas), com nomes reais do seu CSV ▼▼▼
+    "Área do Lote (ft²)": ["LotArea", "area_lote_pes2"],
+    "Área Habitável (solo, ft²)": ["GrLivArea", "area_habitavel_solo_pes2"],
+    "Área 1º Andar (ft²)": ["1stFlrSF", "area_1_andar_pes2"],
+    "Área 2º Andar (ft²)": ["2ndFlrSF", "area_2_andar_pes2"],
+    "Área Garagem (ft²)": ["GarageArea", "area_garagem_pes2"],
+    "Banheiros completos (solo)": ["FullBath", "banheiros_completos_solo"],
+    "Banheiros meio (solo)": ["HalfBath", "banheiros_meio_solo"],
+    "Banheiro completo (porão)": ["banheiro_completo_porao"],
+    "Banheiro meio (porão)": ["banheiro_meio_porao"],
+    "Quartos (solo)": ["BedroomAbvGr", "quartos_solo"],
 }
 
+# rótulos antigos (EN) para compatibilidade
 LEGACY_TAGS_EN = [
     "Neighborhood", "GarageType", "GarageFinish", "GarageCond", "GarageQual",
     "FireplaceQu", "OverallCond", "OverallQual", "Electrical",
@@ -207,6 +233,8 @@ LEGACY_TAGS_EN = [
     "Exterior1st", "Exterior2nd", "MasVnrType", "RoofStyle", "RoofMatl",
     "KitchenQual", "BsmtQual", "BsmtCond", "BsmtExposure", "LotShape",
     "LotConfig", "MSZoning", "Street", "Alley",
+    "LotArea", "GrLivArea", "1stFlrSF", "2ndFlrSF", "GarageArea",
+    "FullBath", "HalfBath", "BedroomAbvGr", "GarageCars"
 ]
 
 def resolve_feature(display_or_column: str, df: pd.DataFrame) -> Optional[str]:
@@ -228,17 +256,17 @@ def resolve_feature(display_or_column: str, df: pd.DataFrame) -> Optional[str]:
     return None
 
 # --------------------------
-# QUARTIS (EN ↔ PT) — iguais ao anovaimob
+# QUARTIS (EN ↔ PT) — inclui seus snake_case
 # --------------------------
 
 YEARBUILT_ALIASES = [
     "YearBuilt", "AnoConstrucao", "AnoConstrução", "Ano de Construção",
-    "Ano_Construcao", "Ano_Construção"
+    "Ano_Construcao", "Ano_Construção", "ano_construcao"
 ]
 YEARREMOD_ALIASES = [
     "YearRemodAdd", "AnoReforma", "Ano de Reforma", "AnoReformaOuAdicao",
     "Ano Reforma ou Adição", "Ano_Reforma", "Ano_Reforma_ou_Adicao",
-    "Ano de Reforma ou Adição"
+    "Ano de Reforma ou Adição", "ano_reforma_ou_adicao"
 ]
 
 def _find_col(df: pd.DataFrame, candidates: List[str]) -> Optional[str]:
