@@ -344,6 +344,26 @@ def _compute_vif(X: pd.DataFrame) -> pd.DataFrame:
             rows.append({"feature": c, "VIF": np.nan})
     return pd.DataFrame(rows).sort_values("VIF", ascending=False)
 
+def _criar_interacao(df: pd.DataFrame, lab_a: Optional[str], lab_b: Optional[str]) -> Tuple[pd.DataFrame, Optional[str]]:
+    """Cria coluna de interação (se A e B forem válidos). 
+       - num×num -> produto
+       - se houver categóricas -> string combinada que será one-hot depois
+    """
+    if not lab_a or not lab_b or lab_a == lab_b:
+        return df, None
+    col_a = resolve_feature(lab_a, df)
+    col_b = resolve_feature(lab_b, df)
+    if (col_a is None) or (col_b is None):
+        return df, None
+
+    inter_name = f"{col_a}__x__{col_b}"
+    df = df.copy()
+    if pd.api.types.is_numeric_dtype(df[col_a]) and pd.api.types.is_numeric_dtype(df[col_b]):
+        df[inter_name] = pd.to_numeric(df[col_a], errors="coerce") * pd.to_numeric(df[col_b], errors="coerce")
+    else:
+        df[inter_name] = df[col_a].astype(str) + "__x__" + df[col_b].astype(str)
+    return df, inter_name
+
 def ajustar_regressao(
     df: pd.DataFrame,
     target_col: str,
@@ -351,11 +371,13 @@ def ajustar_regressao(
     modelo: str,
     alpha: float,
     log_target: bool,
-    test_size: float
+    test_size: float,
+    inter_a_label: Optional[str] = None,
+    inter_b_label: Optional[str] = None
 ):
     try:
         if target_col not in df.columns:
-            return _msg_err("Alvo não encontrado."), None, None, pd.DataFrame(), pd.DataFrame(), ""
+            return _msg_err("Alvo não encontrado."), None, None, pd.DataFrame(), pd.DataFrame(), "", pd.DataFrame(), ""
 
         # Resolve 3 colunas reais a partir das etiquetas/aliases
         feats = []
@@ -364,12 +386,17 @@ def ajustar_regressao(
             if col and col not in feats:
                 feats.append(col)
         if len(feats) != 3:
-            return _msg_warn("Selecione exatamente 3 características válidas."), None, None, pd.DataFrame(), pd.DataFrame(), ""
+            return _msg_warn("Selecione exatamente 3 características válidas."), None, None, pd.DataFrame(), pd.DataFrame(), "", pd.DataFrame(), ""
+
+        # Interação (opcional)
+        df2, inter_col = _criar_interacao(df, inter_a_label, inter_b_label)
+        if inter_col is not None:
+            feats = feats + [inter_col]
 
         # Define y (com opção de log)
-        y = pd.to_numeric(df[target_col], errors="coerce")
+        y = pd.to_numeric(df2[target_col], errors="coerce")
         mask = y.notna()
-        X = df.loc[mask, feats].copy()
+        X = df2.loc[mask, feats].copy()
         y = y.loc[mask]
         if log_target:
             y = np.log1p(y)
@@ -475,13 +502,13 @@ def ajustar_regressao(
         coef_rows = []
         try:
             mdl_f = pipe.named_steps["model"]
+            out_cols = []
+            if len(num_cols):
+                out_cols += [f"NUM::{c}" for c in num_cols]
+            if len(cat_cols):
+                oh_names = pipe.named_steps["pre"].named_transformers_["cat"].get_feature_names_out(cat_cols)
+                out_cols += list(oh_names)
             if hasattr(mdl_f, "coef_"):
-                out_cols = []
-                if num_cols:
-                    out_cols += [f"NUM::{c}" for c in num_cols]
-                if cat_cols:
-                    oh_names = pipe.named_steps["pre"].named_transformers_["cat"].get_feature_names_out(cat_cols)
-                    out_cols += list(oh_names)
                 for name, val in zip(out_cols, mdl_f.coef_):
                     coef_rows.append({"feature": name, "coef": float(val)})
         except Exception:
@@ -511,10 +538,46 @@ def ajustar_regressao(
             interp.append("*Obs.: coeficientes no espaço log(1+Y) sugerem impactos percentuais aproximados.*")
         interp_md = "\n".join(interp)
 
-        return "", res_np, qq_np, summary, vif_df, interp_md
+        # Significância da interação (caso num×num; categóricas geram múltiplos termos)
+        inter_sig_md = ""
+        try:
+            if inter_col is not None:
+                # matriz transformada (treino)
+                X_train_tr = pipe.named_steps["pre"].transform(X_train)
+                X_train_tr = sm.add_constant(X_train_tr, has_constant="add")
+                y_train_np = np.asarray(y_train, dtype=float)
+
+                # nomes das colunas transformadas
+                out_cols = []
+                if len(num_cols):
+                    out_cols += [f"NUM::{c}" for c in num_cols]
+                if len(cat_cols):
+                    oh_names = pipe.named_steps["pre"].named_transformers_["cat"].get_feature_names_out(cat_cols)
+                    out_cols += list(oh_names)
+
+                ols_res = sm.OLS(y_train_np, X_train_tr).fit()
+
+                # Caso simples: interação num×num vira uma coluna NUM::<inter_col>
+                p_line = None
+                if inter_col in num_cols:
+                    term_name = f"NUM::{inter_col}"
+                    if term_name in out_cols:
+                        j = out_cols.index(term_name)
+                        p_line = float(ols_res.pvalues[j+1])  # +1 pela constante
+
+                if p_line is not None:
+                    inter_sig_md = f"**Interação** `{inter_a_label} × {inter_b_label}` → p-valor (treino): **{p_line:.4g}**"
+                else:
+                    inter_sig_md = ("**Interação** criada, porém envolve categóricas; a significância individual "
+                                    "se reparte em vários dummies. Compare o ajuste com/sem interação (R²/RMSE) "
+                                    "ou utilize um teste conjunto.")
+        except Exception:
+            inter_sig_md = ""
+
+        return "", res_np, qq_np, summary, vif_df, interp_md, coef_df, inter_sig_md
 
     except Exception as e:
-        return _msg_err(f"Erro na regressão: {e}\n{traceback.format_exc()}"), None, None, pd.DataFrame(), pd.DataFrame(), ""
+        return _msg_err(f"Erro na regressão: {e}\n{traceback.format_exc()}"), None, None, pd.DataFrame(), pd.DataFrame(), "", pd.DataFrame(), ""
 
 # --------------------------
 # PRESETS — iguais ao anovaimob (etiquetas de exibição)
@@ -545,19 +608,19 @@ def validar_features(df: pd.DataFrame, labels: List[str]) -> Tuple[List[str], Li
 # CALLBACKS UI
 # --------------------------
 
-def ui_run(arquivo, modelo, alpha, log_target, test_size, chosen_tags):
+def ui_run(arquivo, modelo, alpha, log_target, test_size, chosen_tags, inter_a_label, inter_b_label):
     df, msg = carregar_dados(arquivo)
     empty_df = pd.DataFrame()
     none_img = None
     empty_txt = ""
 
     if df is None:
-        return (msg, empty_txt, none_img, none_img, empty_df, empty_df, empty_txt)
+        return (msg, empty_txt, none_img, none_img, empty_df, empty_df, none_img, empty_df, empty_txt)
 
     target_col = detectar_target(df)
     if target_col is None:
         return (_msg_err("Não encontrei a coluna alvo (ex.: 'SalePrice' ou 'Preço de Venda')."),
-                empty_txt, none_img, none_img, empty_df, empty_df, empty_txt)
+                empty_txt, none_img, none_img, empty_df, empty_df, none_img, empty_df, empty_txt)
 
     # EDA do alvo
     resumo_alvo, hist_np = eda_alvo(df, target_col)
@@ -570,16 +633,17 @@ def ui_run(arquivo, modelo, alpha, log_target, test_size, chosen_tags):
 
     # Ajuste da regressão (exige 3)
     if len(selected_ok) == 3:
-        err, img_res, img_qq, tab_summary, tab_vif, interp_md = ajustar_regressao(
-            df, target_col, selected_ok, str(modelo), float(alpha), bool(log_target), float(test_size)
+        err, img_res, img_qq, tab_summary, tab_vif, interp_md, coef_df, inter_sig_md = ajustar_regressao(
+            df, target_col, selected_ok, str(modelo), float(alpha), bool(log_target), float(test_size),
+            inter_a_label, inter_b_label
         )
         if err:
             status += "\n\n" + err
-        return (status, interp_md, hist_np, img_res, tab_summary, tab_vif, img_qq)
+        return (status, interp_md, hist_np, img_res, tab_summary, tab_vif, img_qq, coef_df, inter_sig_md)
 
     else:
         status += "\n\n" + _msg_warn("Selecione **exatamente 3** características para rodar a regressão.")
-        return (status, empty_txt, hist_np, none_img, empty_df, empty_df, none_img)
+        return (status, empty_txt, hist_np, none_img, empty_df, empty_df, none_img, empty_df, empty_txt)
 
 def on_tags_change(selected_list):
     n = 0 if selected_list is None else len(selected_list)
@@ -599,16 +663,20 @@ def ui_clear():
     none_img = None
     empty_txt = ""
     return (
-        empty_txt,   # status
-        empty_txt,   # interp
-        none_img,    # hist
-        none_img,    # resíduos
-        empty_df,    # summary
-        empty_df,    # vif
-        none_img,    # qq
+        empty_txt,   # status_md
+        empty_txt,   # interp_md
+        none_img,    # img_hist
+        none_img,    # img_res
+        empty_df,    # out_sum
+        empty_df,    # out_vif
+        none_img,    # img_qq
+        empty_df,    # out_coef
+        empty_txt,   # inter_sig
         gr.update(interactive=False),  # btn
         gr.update(value=[]),           # tags
-        gr.update(value=None)          # preset
+        gr.update(value=None),         # preset
+        gr.update(value=None),         # inter_a
+        gr.update(value=None)          # inter_b
     )
 
 # --------------------------
@@ -649,6 +717,18 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
                 value=[]
             )
 
+            # ▼▼▼ Interação — A/B ▼▼▼
+            inter_a = gr.Dropdown(
+                label="Interação — A (opcional)",
+                choices=list(FEATURE_ALIASES.keys()),
+                value=None
+            )
+            inter_b = gr.Dropdown(
+                label="Interação — B (opcional)",
+                choices=list(FEATURE_ALIASES.keys()),
+                value=None
+            )
+
             with gr.Row():
                 btn = gr.Button("RODAR", variant="primary", interactive=False)
                 btn_clear = gr.Button("Limpar", variant="secondary")
@@ -672,11 +752,15 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
                 out_sum = gr.Dataframe(label="Resumo de Métricas", wrap=True)
                 out_vif = gr.Dataframe(label="VIF (numéricas)", wrap=True)
 
+            # ▼▼▼ Coeficientes e significância da interação ▼▼▼
+            out_coef = gr.Dataframe(label="Coeficientes (no espaço transformado)", wrap=True)
+            inter_sig = gr.Markdown()
+
     # Clique do botão principal
     btn.click(
         fn=ui_run,
-        inputs=[arquivo, modelo, alpha, log_target, test_size, tags],
-        outputs=[status_md, interp_md, img_hist, img_res, out_sum, out_vif, img_qq]
+        inputs=[arquivo, modelo, alpha, log_target, test_size, tags, inter_a, inter_b],
+        outputs=[status_md, interp_md, img_hist, img_res, out_sum, out_vif, img_qq, out_coef, inter_sig]
     )
 
     # Habilita/desabilita o botão quando o usuário muda as tags
@@ -693,7 +777,7 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
     btn_clear.click(
         fn=ui_clear,
         inputs=None,
-        outputs=[status_md, interp_md, img_hist, img_res, out_sum, out_vif, img_qq, btn, tags, preset]
+        outputs=[status_md, interp_md, img_hist, img_res, out_sum, out_vif, img_qq, out_coef, inter_sig, btn, tags, preset, inter_a, inter_b]
     )
 
     gr.Markdown(FOOTER_MD)
