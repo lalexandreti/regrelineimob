@@ -56,7 +56,7 @@ HEADER_MD = f"""
 - **Análise Estatística de Dados e Informações - PPCA/UnB**
 - **Outubro de 2025**
 
-Selecione **exatamente 3 características** ou use um dos **presets (A, B ou C)** para ajustar um modelo de regressão (OLS/Ridge/Lasso/Robusto).
+Selecione **exatamente 3 características** ou use um dos **presets (A...G)** para ajustar um modelo de regressão (OLS/Ridge/Lasso/Robusto).
 O botão **RODAR** só fica habilitado quando **3 características** forem selecionadas.
 Use **Limpar** após uma execução para liberar memória e manter a aplicação responsiva.
 """
@@ -432,7 +432,7 @@ def ajustar_regressao(
         num_cols = [c for c in X.columns if pd.api.types.is_numeric_dtype(X[c])]
         cat_cols = [c for c in X.columns if not pd.api.types.is_numeric_dtype(X[c])]
 
-        # OneHot com compatibilidade (sklearn ≥1.5 usa sparse_output; versões antigas usam sparse)
+        # OneHot compatível com várias versões do sklearn
         try:
             ohe = OneHotEncoder(
                 handle_unknown="infrequent_if_exist",
@@ -440,11 +440,16 @@ def ajustar_regressao(
                 sparse_output=False
             )
         except TypeError:
-            ohe = OneHotEncoder(
-                handle_unknown="infrequent_if_exist",
-                min_frequency=0.02,
-                sparse=False
-            )
+            try:
+                ohe = OneHotEncoder(
+                    handle_unknown="infrequent_if_exist",
+                    sparse=False
+                )
+            except TypeError:
+                ohe = OneHotEncoder(
+                    handle_unknown="ignore",
+                    sparse=False
+                )
 
         pre = ColumnTransformer(
             transformers=[
@@ -643,10 +648,9 @@ PRESETS = {
     "F – Bairro / Área Habitável / Qualidade Geral": [
         "Bairro", "Área Habitável (solo, ft²)", "Qualidade Geral"
     ],
-        "G – Regressão clássica (Área Habitável / Banheiros completos / Quartos)": [
+    "G – Regressão clássica (Área Habitável / Banheiros completos / Quartos)": [
         "Área Habitável (solo, ft²)", "Banheiros completos (solo)", "Quartos (solo)"
     ],
-
 }
 
 def validar_features(df: pd.DataFrame, labels: List[str]) -> Tuple[List[str], List[str]]:
@@ -709,12 +713,11 @@ def _empty_outputs_pack():
     empty_txt = ""
     # status_md, interp_md, img_hist, img_res, out_sum, out_vif, img_qq, out_coef, inter_sig
     return (empty_txt, empty_txt, none_img, none_img, empty_df, empty_df, none_img, empty_df, empty_txt)
-    )
-    
+
 def on_preset_change_and_maybe_run(
     preset_key, df_tag_labels, auto,  # controles da UI
     arquivo, modelo, alpha, log_target, test_size, inter_a_label, inter_b_label
-    ):
+):
     # selecionar as 3 etiquetas do preset
     chosen_display = PRESETS.get(preset_key, [])
     chosen_display = [x for x in chosen_display if x in df_tag_labels]
@@ -732,7 +735,6 @@ def on_preset_change_and_maybe_run(
 
     # senão, apenas atualiza seleção e deixa outputs vazios
     return (tags_state, btn_state, *_empty_outputs_pack())
-
 
 def ui_clear():
     empty_df = pd.DataFrame()
@@ -783,8 +785,8 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
             log_target = gr.Checkbox(value=True, label="Aplicar log(1+alvo)")
             test_size = gr.Slider(0.10, 0.40, value=0.25, step=0.05, label="Teste (%)")
 
-            
             auto_run = gr.Checkbox(value=True, label="Rodar automaticamente ao escolher preset")
+
             preset = gr.Radio(
                 label="Situações pré-definidas",
                 choices=list(PRESETS.keys()),
@@ -845,24 +847,22 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
     # Habilita/desabilita o botão quando o usuário muda as tags
     tags.change(fn=on_tags_change, inputs=[tags], outputs=[btn])
 
-
     # Aplicar preset: troca seleção de 'tags' e já define o estado do botão
     preset.change(
-    fn=on_preset_change_and_maybe_run,
-    inputs=[
-        preset,
-        gr.State(list(FEATURE_ALIASES.keys())),
-        auto_run,              # <— novo
-        arquivo, modelo, alpha, log_target, test_size,
-        inter_a, inter_b
-    ],
-    outputs=[
-        tags, btn,             # atualiza seleção e estado do botão
-        status_md, interp_md,  # (se auto-run) preenche resultados
-        img_hist, img_res, out_sum, out_vif, img_qq, out_coef, inter_sig
-    ]
+        fn=on_preset_change_and_maybe_run,
+        inputs=[
+            preset,
+            gr.State(list(FEATURE_ALIASES.keys())),
+            auto_run,              # <— novo
+            arquivo, modelo, alpha, log_target, test_size,
+            inter_a, inter_b
+        ],
+        outputs=[
+            tags, btn,             # atualiza seleção e estado do botão
+            status_md, interp_md,  # (se auto-run) preenche resultados
+            img_hist, img_res, out_sum, out_vif, img_qq, out_coef, inter_sig
+        ]
     )
-
 
     # Botão para limpar tudo
     btn_clear.click(
