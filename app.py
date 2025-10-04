@@ -1,13 +1,3 @@
-perfeito! abaixo está o **`app.py` completo** já com os ajustes combinados:
-
-* `OneHotEncoder` com **compatibilidade entre versões** (`sparse_output=False` ↔ fallback `sparse=False`) e **agrupamento de níveis raros** (`handle_unknown="infrequent_if_exist"`, `min_frequency=0.02`);
-* **log(1+alvo marcado por padrão** (`value=True`);
-* novos **presets D/E/F** focados em variáveis mais preditivas;
-* mantidos: marcador/rodapé, mapeamento EN↔PT e interação A×B.
-
-> Basta substituir seu `app.py` por este conteúdo.
-
-```python
 # -*- coding: utf-8 -*-
 
 # -------------------------- PPCA/UnB — Ames Housing
