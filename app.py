@@ -643,6 +643,10 @@ PRESETS = {
     "F – Bairro / Área Habitável / Qualidade Geral": [
         "Bairro", "Área Habitável (solo, ft²)", "Qualidade Geral"
     ],
+        "G – Regressão clássica (Área Habitável / Banheiros completos / Quartos)": [
+        "Área Habitável (solo, ft²)", "Banheiros completos (solo)", "Quartos (solo)"
+    ],
+
 }
 
 def validar_features(df: pd.DataFrame, labels: List[str]) -> Tuple[List[str], List[str]]:
@@ -674,7 +678,7 @@ def ui_run(arquivo, modelo, alpha, log_target, test_size, chosen_tags, inter_a_l
 
     # EDA do alvo
     resumo_alvo, hist_np = eda_alvo(df, target_col)
-    status = (msg + "\n\n" + resumo_alvo) se msg else resumo_alvo
+    status = (msg + "\n\n" + resumo_alvo) if msg else resumo_alvo
 
     selected = list(chosen_tags or [])
     selected_ok, faltando = validar_features(df, selected)
@@ -699,13 +703,36 @@ def on_tags_change(selected_list):
     n = 0 if selected_list is None else len(selected_list)
     return gr.update(interactive=(n == 3))
 
-def on_preset_change(preset_key, df_tag_labels):
+def _empty_outputs_pack():
+    empty_df = pd.DataFrame()
+    none_img = None
+    empty_txt = ""
+    # status_md, interp_md, img_hist, img_res, out_sum, out_vif, img_qq, out_coef, inter_sig
+    return (empty_txt, empty_txt, none_img, none_img, empty_df, empty_df, none_img, empty_df, empty_txt)
+    )
+    
+def on_preset_change_and_maybe_run(
+    preset_key, df_tag_labels, auto,  # controles da UI
+    arquivo, modelo, alpha, log_target, test_size, inter_a_label, inter_b_label
+    ):
+    # selecionar as 3 etiquetas do preset
     chosen_display = PRESETS.get(preset_key, [])
     chosen_display = [x for x in chosen_display if x in df_tag_labels]
-    return (
-        gr.update(value=chosen_display, choices=df_tag_labels),
-        gr.update(interactive=(len(chosen_display) == 3))
-    )
+
+    tags_state = gr.update(value=chosen_display, choices=df_tag_labels)
+    btn_state  = gr.update(interactive=(len(chosen_display) == 3))
+
+    # se auto-run e temos 3 etiquetas válidas -> roda ui_run com essas etiquetas
+    if auto and len(chosen_display) == 3:
+        status_md, interp_md, img_hist, img_res, out_sum, out_vif, img_qq, out_coef, inter_sig = ui_run(
+            arquivo, modelo, alpha, log_target, test_size, chosen_display, inter_a_label, inter_b_label
+        )
+        return (tags_state, btn_state,
+                status_md, interp_md, img_hist, img_res, out_sum, out_vif, img_qq, out_coef, inter_sig)
+
+    # senão, apenas atualiza seleção e deixa outputs vazios
+    return (tags_state, btn_state, *_empty_outputs_pack())
+
 
 def ui_clear():
     empty_df = pd.DataFrame()
@@ -756,6 +783,8 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
             log_target = gr.Checkbox(value=True, label="Aplicar log(1+alvo)")
             test_size = gr.Slider(0.10, 0.40, value=0.25, step=0.05, label="Teste (%)")
 
+            
+            auto_run = gr.Checkbox(value=True, label="Rodar automaticamente ao escolher preset")
             preset = gr.Radio(
                 label="Situações pré-definidas",
                 choices=list(PRESETS.keys()),
@@ -816,12 +845,24 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
     # Habilita/desabilita o botão quando o usuário muda as tags
     tags.change(fn=on_tags_change, inputs=[tags], outputs=[btn])
 
+
     # Aplicar preset: troca seleção de 'tags' e já define o estado do botão
     preset.change(
-        fn=on_preset_change,
-        inputs=[preset, gr.State(list(FEATURE_ALIASES.keys()))],
-        outputs=[tags, btn]
+    fn=on_preset_change_and_maybe_run,
+    inputs=[
+        preset,
+        gr.State(list(FEATURE_ALIASES.keys())),
+        auto_run,              # <— novo
+        arquivo, modelo, alpha, log_target, test_size,
+        inter_a, inter_b
+    ],
+    outputs=[
+        tags, btn,             # atualiza seleção e estado do botão
+        status_md, interp_md,  # (se auto-run) preenche resultados
+        img_hist, img_res, out_sum, out_vif, img_qq, out_coef, inter_sig
+    ]
     )
+
 
     # Botão para limpar tudo
     btn_clear.click(
@@ -837,6 +878,3 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
 # --------------------------
 if __name__ == "__main__":
     demo.launch(server_name="0.0.0.0", server_port=int(os.getenv("PORT", 7860)))
-```
-
-se quiser, crio também um preset “**G – Regressão clássica (GrLivArea / FullBath / Bedroom)**” e um modo “**auto-rodar ao escolher preset**”. Quer que eu inclua?
