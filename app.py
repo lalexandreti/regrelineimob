@@ -1,3 +1,13 @@
+perfeito! abaixo está o **`app.py` completo** já com os ajustes combinados:
+
+* `OneHotEncoder` com **compatibilidade entre versões** (`sparse_output=False` ↔ fallback `sparse=False`) e **agrupamento de níveis raros** (`handle_unknown="infrequent_if_exist"`, `min_frequency=0.02`);
+* **log(1+alvo marcado por padrão** (`value=True`);
+* novos **presets D/E/F** focados em variáveis mais preditivas;
+* mantidos: marcador/rodapé, mapeamento EN↔PT e interação A×B.
+
+> Basta substituir seu `app.py` por este conteúdo.
+
+```python
 # -*- coding: utf-8 -*-
 
 # -------------------------- PPCA/UnB — Ames Housing
@@ -211,7 +221,7 @@ FEATURE_ALIASES: Dict[str, List[str]] = {
     "Ano de Construção (Q1..Q4)": ["YearBuilt_Q"],
     "Ano de Reforma (Q1..Q4)": ["YearRemodAdd_Q"],
 
-    # ▼▼▼ Novas etiquetas úteis (numéricas), com nomes reais do seu CSV ▼▼▼
+    # ▼▼▼ Novas etiquetas úteis (numéricas)
     "Área do Lote (ft²)": ["LotArea", "area_lote_pes2"],
     "Área Habitável (solo, ft²)": ["GrLivArea", "area_habitavel_solo_pes2"],
     "Área 1º Andar (ft²)": ["1stFlrSF", "area_1_andar_pes2"],
@@ -224,7 +234,6 @@ FEATURE_ALIASES: Dict[str, List[str]] = {
     "Quartos (solo)": ["BedroomAbvGr", "quartos_solo"],
 }
 
-# rótulos antigos (EN) para compatibilidade
 LEGACY_TAGS_EN = [
     "Neighborhood", "GarageType", "GarageFinish", "GarageCond", "GarageQual",
     "FireplaceQu", "OverallCond", "OverallQual", "Electrical",
@@ -433,10 +442,24 @@ def ajustar_regressao(
         num_cols = [c for c in X.columns if pd.api.types.is_numeric_dtype(X[c])]
         cat_cols = [c for c in X.columns if not pd.api.types.is_numeric_dtype(X[c])]
 
+        # OneHot com compatibilidade (sklearn ≥1.5 usa sparse_output; versões antigas usam sparse)
+        try:
+            ohe = OneHotEncoder(
+                handle_unknown="infrequent_if_exist",
+                min_frequency=0.02,
+                sparse_output=False
+            )
+        except TypeError:
+            ohe = OneHotEncoder(
+                handle_unknown="infrequent_if_exist",
+                min_frequency=0.02,
+                sparse=False
+            )
+
         pre = ColumnTransformer(
             transformers=[
                 ("num", StandardScaler(), num_cols),
-                ("cat", OneHotEncoder(handle_unknown="ignore", sparse=False), cat_cols),
+                ("cat", ohe, cat_cols),
             ],
             remainder="drop",
         )
@@ -570,12 +593,10 @@ def ajustar_regressao(
         inter_sig_md = ""
         try:
             if inter_col is not None:
-                # matriz transformada (treino)
                 X_train_tr = pipe.named_steps["pre"].transform(X_train)
                 X_train_tr = sm.add_constant(X_train_tr, has_constant="add")
                 y_train_np = np.asarray(y_train, dtype=float)
 
-                # nomes das colunas transformadas
                 out_cols = []
                 if len(num_cols):
                     out_cols += [f"NUM::{c}" for c in num_cols]
@@ -585,7 +606,6 @@ def ajustar_regressao(
 
                 ols_res = sm.OLS(y_train_np, X_train_tr).fit()
 
-                # Caso simples: interação num×num vira uma coluna NUM::<inter_col>
                 p_line = None
                 if inter_col in num_cols:
                     term_name = f"NUM::{inter_col}"
@@ -608,10 +628,11 @@ def ajustar_regressao(
         return _msg_err(f"Erro na regressão: {e}\n{traceback.format_exc()}"), None, None, pd.DataFrame(), pd.DataFrame(), "", pd.DataFrame(), ""
 
 # --------------------------
-# PRESETS — iguais ao anovaimob (etiquetas de exibição)
+# PRESETS — originais + novos focados em predição
 # --------------------------
 
 PRESETS = {
+    # originais
     "A – Bairro / Estilo da Casa / Tipo de Telhado": [
         "Bairro", "Estilo da Casa", "Tipo de Telhado"
     ],
@@ -620,6 +641,17 @@ PRESETS = {
     ],
     "C – Ano de Construção (Q1..Q4) / Ano de Reforma (Q1..Q4) / Condição Geral": [
         "Ano de Construção (Q1..Q4)", "Ano de Reforma (Q1..Q4)", "Condição Geral"
+    ],
+
+    # novos
+    "D – Área Habitável / Qualidade Geral / Garagem (carros)": [
+        "Área Habitável (solo, ft²)", "Qualidade Geral", "Garagem (carros)"
+    ],
+    "E – Área 1º Andar / Banheiros completos / Condição Geral": [
+        "Área 1º Andar (ft²)", "Banheiros completos (solo)", "Condição Geral"
+    ],
+    "F – Bairro / Área Habitável / Qualidade Geral": [
+        "Bairro", "Área Habitável (solo, ft²)", "Qualidade Geral"
     ],
 }
 
@@ -652,7 +684,7 @@ def ui_run(arquivo, modelo, alpha, log_target, test_size, chosen_tags, inter_a_l
 
     # EDA do alvo
     resumo_alvo, hist_np = eda_alvo(df, target_col)
-    status = (msg + "\n\n" + resumo_alvo) if msg else resumo_alvo
+    status = (msg + "\n\n" + resumo_alvo) se msg else resumo_alvo
 
     selected = list(chosen_tags or [])
     selected_ok, faltando = validar_features(df, selected)
@@ -679,7 +711,6 @@ def on_tags_change(selected_list):
 
 def on_preset_change(preset_key, df_tag_labels):
     chosen_display = PRESETS.get(preset_key, [])
-    # Mantém apenas etiquetas que existem na UI
     chosen_display = [x for x in chosen_display if x in df_tag_labels]
     return (
         gr.update(value=chosen_display, choices=df_tag_labels),
@@ -731,8 +762,9 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
                 value="OLS"
             )
             alpha = gr.Slider(0.01, 50.0, value=1.0, step=0.01, label="alpha (Ridge/Lasso)")
-            log_target = gr.Checkbox(value=False, label="Aplicar log(1+alvo)")
-            test_size = gr.Slider(0.10, 0.40, value=0.20, step=0.05, label="Teste (%)")
+            # ▼ log marcado por padrão
+            log_target = gr.Checkbox(value=True, label="Aplicar log(1+alvo)")
+            test_size = gr.Slider(0.10, 0.40, value=0.25, step=0.05, label="Teste (%)")
 
             preset = gr.Radio(
                 label="Situações pré-definidas",
@@ -815,3 +847,6 @@ with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) a
 # --------------------------
 if __name__ == "__main__":
     demo.launch(server_name="0.0.0.0", server_port=int(os.getenv("PORT", 7860)))
+```
+
+se quiser, crio também um preset “**G – Regressão clássica (GrLivArea / FullBath / Bedroom)**” e um modo “**auto-rodar ao escolher preset**”. Quer que eu inclua?
