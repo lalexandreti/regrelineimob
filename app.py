@@ -1,24 +1,26 @@
 # -*- coding: utf-8 -*-
-# PPCA/UnB — Regressão Imobiliária (Ames) — Space: regrelinemob
-# Estrutura com:
-# - Bases EN/PT comutáveis (data/ames_en.csv, data/ames_pt.csv)
-# - Presets A/B/C (estilo anovaimob) + Reset
-# - EDA + Modelagem (OLS, Ridge, Lasso, Robusto) + Diagnóstico (Shapiro, BP, DW)
-# - VIF (numéricas) + Coeficientes + Interpretação
-# - Header com assets/marker.svg e assets/hero.jpg preservados
 
-import os, math
-from typing import List, Tuple, Optional, Dict
+# -------------------------- PPCA/UnB — Ames Housing
+# -------------------------- REGRESSÃO (OLS/Ridge/Lasso/Robusta) em SalePrice / Preço de venda
+# -------------------------- Seleção de 3 características exatas ou 3 configurações pré-definidas (A/B/C),
+# -------------------------- preservando marcador/imagem do topo, rodapé e mapeamento EN↔PT do app anovaimob.
+
+import os, io, math, re, unicodedata, traceback
+from typing import Optional, List, Tuple, Dict
 
 import numpy as np
 import pandas as pd
+import gradio as gr
 
 import matplotlib
-matplotlib.use("Agg")
+matplotlib.use("Agg")  # necessário em ambiente headless
 import matplotlib.pyplot as plt
+from PIL import Image
 
-import gradio as gr
 from scipy import stats
+import statsmodels.api as sm
+from statsmodels.stats.outliers_influence import variance_inflation_factor
+from statsmodels.stats.diagnostic import het_breuschpagan
 
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
@@ -27,122 +29,314 @@ from sklearn.pipeline import Pipeline
 from sklearn.linear_model import LinearRegression, Ridge, Lasso, HuberRegressor
 from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error
 
-import statsmodels.api as sm
-from statsmodels.stats.diagnostic import het_breuschpagan
-from statsmodels.stats.outliers_influence import variance_inflation_factor
+# --------------------------
+# CONFIG do topo/rodapé (preservar do anovaimob)
+# --------------------------
 
-# =========================
-# Caminhos e configurações
-# =========================
-ASSET_MARKER = "assets/MARCADOR.png"
-ASSET_HERO   = "assets/logo_ppca.png"
+AUTHOR_NAME = "Luiz Alexandre Rodrigues Silva"
 
-DATA_EN = "data/ames.csv"
-DATA_PT = "data/ames_traduzido.csv"
-
-TARGET_EN = "SalePrice"
-TARGET_PT = "PrecoVenda"  # ajuste ao seu CSV traduzido
-
-RANDOM_STATE = 42
-NUM_EXEMPLOS = 8  # qtd. de scatter plots automáticos
-
-# =========================
-# Mapeamento EN/PT de colunas
-# (ajuste aos nomes do seu CSV PT)
-# =========================
-MAP_EN_PT = {
-    "SalePrice": "PrecoVenda",
-    "OverallQual": "QualidadeGeral",
-    "GrLivArea": "AreaHabitable",
-    "GarageCars": "VagasGaragem",
-    "TotalBsmtSF": "AreaTotalPorão",
-    "1stFlrSF": "Area1oAndar",
-    "YearBuilt": "AnoConstrucao",
-    "Neighborhood": "Bairro",
-    "HouseStyle": "EstiloCasa",
+ASSETS = {
+    "top_logo": "assets/MARCADOR.png",   # mesmo marcador do anovaimob
+    "ppca_logo": "assets/logo_ppca.png", # opcional; manter se existir
 }
 
-# Para alguns nomes especiais com caracteres inválidos de variável:
-EN_ALIAS = {"1stFlrSF": "X1stFlrSF"}  # alias amigável na UI
-PT_ALIAS = {"Area1oAndar": "Area1oAndar"}  # alias se precisar
+DEFAULT_DATA_CANDIDATES = [
+    os.path.join("data", "ames.csv"),
+    os.path.join("data", "AmesHousing.csv"),
+    os.path.join("data", "ames_traduzido.csv"),
+    "ames.csv",
+    "AmesHousing.csv",
+    "ames_traduzido.csv",
+]
 
-# Presets definidos em EN (serão convertidos p/ PT quando a base for PT)
-PRESET_A_EN = ["OverallQual", "GrLivArea", "GarageCars"]
-PRESET_B_EN = ["TotalBsmtSF", "1stFlrSF", "YearBuilt"]
-PRESET_C_EN = ["Neighborhood", "HouseStyle", "OverallQual"]
+HEADER_MD = f"""
+# 🏡📈 REGRESSÃO — Ames Housing, usando a tabela traduzida (UnB/PPCA) 🧮
 
-def to_pt(cols_en: List[str]) -> List[str]:
-    return [MAP_EN_PT.get(c, c) for c in cols_en]
+- **Mestrando:** {AUTHOR_NAME}
+- **Análise Estatística de Dados e Informações - PPCA/UnB**
+- **Outubro de 2025**
 
-def to_en(cols_pt: List[str]) -> List[str]:
-    inv = {v: k for k, v in MAP_EN_PT.items()}
-    return [inv.get(c, c) for c in cols_pt]
+Selecione **exatamente 3 características** ou use um dos **presets (A, B ou C)** para ajustar um modelo de regressão (OLS/Ridge/Lasso/Robusto).
+O botão **RODAR** só fica habilitado quando **3 características** forem selecionadas.
+Use **Limpar** após uma execução para liberar memória e manter a aplicação responsiva.
+"""
 
-# =========================
-# Utilidades
-# =========================
-def _load_df(language: str) -> pd.DataFrame:
-    path = DATA_EN if language == "EN" else DATA_PT
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"Arquivo de dados não encontrado: {path}")
-    df = pd.read_csv(path)
-    df = df.dropna(axis=1, how="all").drop_duplicates()
+FOOTER_MD = """
+Compatível com bases Ames em inglês ou traduzidas (colunas com acentos/espaços), mantendo o mesmo padrão do app **ANOVA (anovaimob)**.
+Programa de Pós-Graduação em Computação Aplicada (PPCA) — Universidade de Brasília (UnB).
+"""
+
+CUSTOM_CSS = """
+label.svelte-1ipelgc input[type="checkbox"] + span {
+  border-radius: 999px !important;
+  padding: 6px 12px !important;
+  border: 1px solid var(--border-color-primary);
+}
+.svelte-1ipelgc img, .gr-image img {
+  margin-left: auto; margin-right: auto; display: block;
+}
+.markdown-body table {
+  border-collapse: collapse;
+}
+.markdown-body table td, 
+.markdown-body table th {
+  border: 1px solid var(--border-color-primary);
+  padding: 6px 10px;
+}
+"""
+
+# --------------------------
+# UTILs (mesmo estilo do anovaimob)
+# --------------------------
+
+def _file_or_none(p: str) -> Optional[str]:
+    return p if os.path.exists(p) else None
+
+def _msg_ok(s: str) -> str:   return f"✔️ {s}"
+def _msg_warn(s: str) -> str: return f"⚠️ {s}"
+def _msg_err(s: str) -> str:  return f"❌ {s}"
+
+def _fig_to_numpy(fig) -> np.ndarray:
+    """Converte fig matplotlib em ndarray para gr.Image(type='numpy') e libera memória."""
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", bbox_inches="tight")
+    plt.close(fig)
+    buf.seek(0)
+    im = Image.open(buf).convert("RGBA")
+    arr = np.array(im)
+    im.close()
+    buf.close()
+    return arr
+
+def _fmt_num_pt(v: float, casas: int = 2) -> str:
+    """Formata número no padrão pt-BR: milhar com ponto e decimal com vírgula."""
+    try:
+        if v is None or (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
+            return "-"
+        s = f"{float(v):,.{casas}f}"
+        return s.replace(",", "§").replace(".", ",").replace("§", ".")
+    except Exception:
+        return str(v)
+
+def _norm(s: str) -> str:
+    if s is None:
+        return ""
+    s = str(s)
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = s.lower()
+    s = re.sub(r"[^a-z0-9]+", "", s)
+    return s
+
+# --------------------------
+# TARGET — detecção (mesmos aliases do anovaimob)
+# --------------------------
+
+TARGET_ALIASES = [
+    "SalePrice", "Sale Price", "Sale_Price",
+    "PrecoVenda", "PreçoVenda", "Preço_Venda", "Preco_Venda",
+    "Preco de Venda", "Preço de Venda", "ValorVenda", "Valor_Venda",
+]
+
+def detectar_target(df: pd.DataFrame) -> Optional[str]:
+    cols = list(df.columns)
+    nmap = {_norm(c): c for c in cols}
+    for alias in TARGET_ALIASES:
+        key = _norm(alias)
+        if key in nmap:
+            return nmap[key]
+    for c in cols:
+        if "price" in _norm(c):
+            return c
+    return None
+
+# --------------------------
+# MAPEAMENTO DE TRADUÇÃO — reaproveitado do anovaimob
+# --------------------------
+
+FEATURE_ALIASES: Dict[str, List[str]] = {
+    # Localização
+    "Bairro": ["Neighborhood", "Bairro", "Bairros"],
+    # Garagem
+    "Tipo de Garagem": ["GarageType", "TipoGaragem", "Tipo de Garagem"],
+    "Acabamento da Garagem": ["GarageFinish", "AcabamentoGaragem", "Acabamento da Garagem"],
+    "Condição da Garagem": ["GarageCond", "CondicaoGaragem", "CondiçãoGaragem", "Condição da Garagem"],
+    "Qualidade da Garagem": ["GarageQual", "QualidadeGaragem", "Qualidade da Garagem"],
+    # Lareira
+    "Qualidade da Lareira": ["FireplaceQu", "QualidadeLareira", "Qualidade da Lareira"],
+    # Condição/qualidade geral
+    "Condição Geral": ["OverallCond", "Overall Cond", "CondicaoGeral", "CondiçãoGeral", "Condição Geral"],
+    "Qualidade Geral": ["OverallQual", "Overall Qual", "QualidadeGeral", "Qualidade Geral"],
+    # Estilo/Tipo construção
+    "Estilo da Casa": ["HouseStyle", "House Style", "EstiloCasa", "Estilo da Casa"],
+    "Tipo de Construção": ["BldgType", "Bldg Type", "TipoConstrucao", "Tipo de Construção"],
+    # Sistemas e outros
+    "Ar Condicionado Central": ["CentralAir", "ArCondicionadoCentral", "Ar Condicionado Central"],
+    "Fundação": ["Foundation", "Fundacao", "Fundação"],
+    "Aquecimento": ["Heating", "Aquecimento"],
+    "Elétrica": ["Electrical", "Eletrica", "Elétrica"],
+    # Materiais / exterior
+    "Material Exterior (1)": ["Exterior1st", "MaterialExterior1", "RevestimentoExterno1", "Material Exterior 1"],
+    "Material Exterior (2)": ["Exterior2nd", "MaterialExterior2", "RevestimentoExterno2", "Material Exterior 2"],
+    "Material da Fachada": ["MasVnrType", "TipoRevestimentoAlvenaria", "Material de Alvenaria"],
+    # Telhado
+    "Tipo de Telhado": ["RoofStyle", "EstiloTelhado", "Tipo de Cobertura"],
+    "Material do Telhado": ["RoofMatl", "MaterialTelhado", "Material da Cobertura"],
+    # Porão / Cozinha
+    "Qualidade da Cozinha": ["KitchenQual", "QualidadeCozinha"],
+    "Qualidade do Porão": ["BsmtQual", "QualidadePorão", "QualidadePorao"],
+    "Condição do Porão": ["BsmtCond", "CondicaoPorao", "CondiçãoPorão"],
+    "Exposição do Porão": ["BsmtExposure", "ExposicaoPorao", "ExposiçãoPorão"],
+    # Lote / Zona
+    "Forma do Lote": ["LotShape", "FormaLote"],
+    "Configuração do Lote": ["LotConfig", "ConfiguracaoLote"],
+    "Zoneamento": ["MSZoning", "Zoneamento"],
+    # Via pública / beco
+    "Condição da Rua": ["Street", "Rua", "TipoRua"],
+    "Condição do Beco": ["Alley", "Beco"],
+    # Quartis (criadas aqui se necessário)
+    "Ano de Construção (Q1..Q4)": ["YearBuilt_Q"],
+    "Ano de Reforma (Q1..Q4)": ["YearRemodAdd_Q"],
+}
+
+LEGACY_TAGS_EN = [
+    "Neighborhood", "GarageType", "GarageFinish", "GarageCond", "GarageQual",
+    "FireplaceQu", "OverallCond", "OverallQual", "Electrical",
+    "HouseStyle", "BldgType", "CentralAir", "Foundation", "Heating",
+    "YearBuilt_Q", "YearRemodAdd_Q",
+    "Exterior1st", "Exterior2nd", "MasVnrType", "RoofStyle", "RoofMatl",
+    "KitchenQual", "BsmtQual", "BsmtCond", "BsmtExposure", "LotShape",
+    "LotConfig", "MSZoning", "Street", "Alley",
+]
+
+def resolve_feature(display_or_column: str, df: pd.DataFrame) -> Optional[str]:
+    cols = list(df.columns)
+    normmap = {_norm(c): c for c in cols}
+    if _norm(display_or_column) in normmap:
+        return normmap[_norm(display_or_column)]
+    if display_or_column in FEATURE_ALIASES:
+        for al in FEATURE_ALIASES[display_or_column]:
+            if _norm(al) in normmap:
+                return normmap[_norm(al)]
+    for al in LEGACY_TAGS_EN:
+        if _norm(display_or_column) == _norm(al) and _norm(al) in normmap:
+            return normmap[_norm(al)]
+    key = _norm(display_or_column)
+    for c in cols:
+        if key and (key in _norm(c) or _norm(c) in key):
+            return c
+    return None
+
+# --------------------------
+# QUARTIS (EN ↔ PT) — iguais ao anovaimob
+# --------------------------
+
+YEARBUILT_ALIASES = [
+    "YearBuilt", "AnoConstrucao", "AnoConstrução", "Ano de Construção",
+    "Ano_Construcao", "Ano_Construção"
+]
+YEARREMOD_ALIASES = [
+    "YearRemodAdd", "AnoReforma", "Ano de Reforma", "AnoReformaOuAdicao",
+    "Ano Reforma ou Adição", "Ano_Reforma", "Ano_Reforma_ou_Adicao",
+    "Ano de Reforma ou Adição"
+]
+
+def _find_col(df: pd.DataFrame, candidates: List[str]) -> Optional[str]:
+    cand_norm = {_norm(x) for x in candidates}
+    for c in df.columns:
+        if _norm(c) in cand_norm:
+            return c
+    return None
+
+def _ensure_quartile_cols(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+
+    if "YearBuilt_Q" not in df.columns:
+        src_yb = "YearBuilt" if "YearBuilt" in df.columns else _find_col(df, YEARBUILT_ALIASES)
+        if src_yb is not None:
+            s = pd.to_numeric(df[src_yb], errors="coerce")
+            try:
+                df["YearBuilt_Q"] = pd.qcut(s, 4, labels=["Q1","Q2","Q3","Q4"])
+            except Exception:
+                df["YearBuilt_Q"] = pd.cut(s, bins=4, labels=["Q1","Q2","Q3","Q4"])
+
+    if "YearRemodAdd_Q" not in df.columns:
+        src_yr = "YearRemodAdd" if "YearRemodAdd" in df.columns else _find_col(df, YEARREMOD_ALIASES)
+        if src_yr is not None:
+            s = pd.to_numeric(df[src_yr], errors="coerce")
+            try:
+                df["YearRemodAdd_Q"] = pd.qcut(s, 4, labels=["Q1","Q2","Q3","Q4"])
+            except Exception:
+                df["YearRemodAdd_Q"] = pd.cut(s, bins=4, labels=["Q1","Q2","Q3","Q4"])
+
     return df
 
-def _detect_target_col(df: pd.DataFrame, language: str) -> str:
-    candidates = [TARGET_EN, TARGET_PT]
-    for c in candidates:
-        if c in df.columns:
-            return c
-    # fallback: maior mediana numérica
-    num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-    if not num_cols:
-        raise ValueError("Base sem colunas numéricas para detectar target.")
-    return max(num_cols, key=lambda c: df[c].median(skipna=True))
+# --------------------------
+# DADOS
+# --------------------------
 
-def _split_features(df: pd.DataFrame, target_col: str) -> Tuple[List[str], List[str]]:
-    num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-    cat_cols = df.select_dtypes(exclude=[np.number]).columns.tolist()
-    if target_col in num_cols: num_cols.remove(target_col)
-    if target_col in cat_cols: cat_cols.remove(target_col)
-    return num_cols, cat_cols
+def carregar_dados(arquivo: Optional[gr.File]):
+    """Carrega CSV do upload ou dos paths padrão e garante YearBuilt_Q / YearRemodAdd_Q."""
+    try:
+        if arquivo is not None and hasattr(arquivo, "name"):
+            df = pd.read_csv(arquivo.name)
+            df = _ensure_quartile_cols(df)
+            return df, _msg_ok(f"CSV carregado do upload: {os.path.basename(arquivo.name)}")
+        for p in DEFAULT_DATA_CANDIDATES:
+            if os.path.exists(p):
+                df = pd.read_csv(p)
+                df = _ensure_quartile_cols(df)
+                return df, _msg_ok(f"CSV carregado de: {p}")
+        return None, _msg_warn("Nenhum CSV encontrado. Envie um arquivo ou coloque data/ames*.csv no repositório.")
+    except Exception as e:
+        return None, _msg_err(f"Falha ao ler CSV: {e}")
 
-def _hist_target(df: pd.DataFrame, target_col: str, log_transform: bool) -> plt.Figure:
-    data = df[target_col].dropna()
-    if log_transform:
-        data = np.log1p(data)
-        title = f"Histograma de log(1+{target_col})"
-    else:
-        title = f"Histograma de {target_col}"
-    fig = plt.figure()
-    plt.hist(data, bins=40)
-    plt.title(title); plt.xlabel(target_col); plt.ylabel("Frequência")
-    return fig
+# --------------------------
+# EDA simples do alvo
+# --------------------------
 
-def _scatter_examples(df: pd.DataFrame, target_col: str, num_cols: List[str]) -> List[plt.Figure]:
-    figs = []
-    for col in num_cols[:NUM_EXEMPLOS]:
-        fig = plt.figure()
-        plt.scatter(df[col], df[target_col])
-        plt.xlabel(col); plt.ylabel(target_col); plt.title(f"{target_col} vs {col}")
-        figs.append(fig)
-    return figs
+def eda_alvo(df: pd.DataFrame, target_col: str):
+    if target_col not in df.columns:
+        return _msg_err(f"Coluna alvo '{target_col}' não encontrada."), None
 
-def _make_interaction(df: pd.DataFrame, a: str, b: str) -> Tuple[pd.DataFrame, str]:
-    inter = f"{a}__x__{b}"
-    if a not in df.columns or b not in df.columns:
-        return df, inter
-    if pd.api.types.is_numeric_dtype(df[a]) and pd.api.types.is_numeric_dtype(df[b]):
-        df[inter] = df[a] * df[b]
-    else:
-        df[inter] = df[a].astype(str) + "__x__" + df[b].astype(str)
-    return df, inter
+    y = pd.to_numeric(df[target_col], errors="coerce").dropna()
+    desc = y.describe(percentiles=[0.25, 0.5, 0.75])
+
+    linhas = [
+        f"### Resumo do alvo **{target_col}**",
+        "",
+        "| Medida | Valor |",
+        "|---:|---:|",
+        f"| Contagem | {int(desc['count']):,}".replace(",", "."),
+        f"| Média | { _fmt_num_pt(desc['mean'], 2) } |",
+        f"| Desvio-padrão | { _fmt_num_pt(desc['std'], 2) } |",
+        f"| Mínimo | { _fmt_num_pt(desc['min'], 2) } |",
+        f"| Q1 | { _fmt_num_pt(desc['25%'], 2) } |",
+        f"| Mediana | { _fmt_num_pt(desc['50%'], 2) } |",
+        f"| Q3 | { _fmt_num_pt(desc['75%'], 2) } |",
+        f"| Máximo | { _fmt_num_pt(desc['max'], 2) } |",
+        "",
+    ]
+    texto_md = "\n".join(linhas)
+
+    fig = plt.figure(figsize=(6, 4))
+    plt.hist(y, bins=40)
+    plt.title(f"Histograma de {target_col}")
+    plt.xlabel(target_col); plt.ylabel("Frequência")
+    hist_np = _fig_to_numpy(fig)
+
+    return texto_md, hist_np
+
+# --------------------------
+# REGRESSÃO — pipeline com OLS / Ridge / Lasso / Huber
+# --------------------------
 
 def _compute_vif(X: pd.DataFrame) -> pd.DataFrame:
     X_ = sm.add_constant(X, has_constant="add")
     rows = []
     for i, c in enumerate(X_.columns):
-        if c == "const": continue
+        if c == "const": 
+            continue
         try:
             v = variance_inflation_factor(X_.values, i)
             rows.append({"feature": c, "VIF": float(v)})
@@ -150,331 +344,362 @@ def _compute_vif(X: pd.DataFrame) -> pd.DataFrame:
             rows.append({"feature": c, "VIF": np.nan})
     return pd.DataFrame(rows).sort_values("VIF", ascending=False)
 
-def _fit_model(
+def ajustar_regressao(
     df: pd.DataFrame,
     target_col: str,
-    features: List[str],
-    inter_a: str,
-    inter_b: str,
-    model_type: str,
+    labels_escolhidas: List[str],
+    modelo: str,
     alpha: float,
     log_target: bool,
     test_size: float
 ):
-    df = df.copy()
-
-    # Interação opcional
-    inter_pair = None
-    if inter_a and inter_b and inter_a != inter_b:
-        df, inter_name = _make_interaction(df, inter_a, inter_b)
-        if inter_name not in features:
-            features = features + [inter_name]
-        inter_pair = (inter_a, inter_b)
-
-    num_cols = [c for c in features if pd.api.types.is_numeric_dtype(df[c])]
-    cat_cols = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
-
-    y = df[target_col].astype(float)
-    if log_target:
-        y = np.log1p(y)
-
-    X = df[features]
-
-    pre = ColumnTransformer(
-        transformers=[
-            ("num", StandardScaler(), num_cols),
-            ("cat", OneHotEncoder(handle_unknown="ignore", sparse=False), cat_cols),
-        ],
-        remainder="drop",
-    )
-
-    if model_type == "OLS":
-        model = LinearRegression()
-    elif model_type == "Ridge":
-        model = Ridge(alpha=alpha, random_state=RANDOM_STATE)
-    elif model_type == "Lasso":
-        model = Lasso(alpha=alpha, random_state=RANDOM_STATE, max_iter=10000)
-    else:
-        model = HuberRegressor()
-
-    pipe = Pipeline(steps=[("pre", pre), ("model", model)])
-
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=test_size, random_state=RANDOM_STATE
-    )
-    pipe.fit(X_train, y_train)
-
-    y_pred_tr = pipe.predict(X_train)
-    y_pred_te = pipe.predict(X_test)
-
-    def _rmse(y_true, y_hat): return float(np.sqrt(mean_squared_error(y_true, y_hat)))
-
-    summary = {
-        "model": model_type,
-        "alpha": float(alpha),
-        "log_target": bool(log_target),
-        "n_train": int(len(y_train)),
-        "n_test": int(len(y_test)),
-        "R2_train": float(r2_score(y_train, y_pred_tr)),
-        "R2_test": float(r2_score(y_test, y_pred_te)),
-        "RMSE_train": _rmse(y_train, y_pred_tr),
-        "RMSE_test": _rmse(y_test, y_pred_te),
-        "MAE_train": float(mean_absolute_error(y_train, y_pred_tr)),
-        "MAE_test": float(mean_absolute_error(y_test, y_pred_te)),
-    }
-
-    resid = y_test - y_pred_te
-
-    # Resíduos vs Ajustados
-    fig_res = plt.figure()
-    plt.scatter(y_pred_te, resid)
-    plt.axhline(0, linestyle="--")
-    plt.xlabel("Ajustados (teste)"); plt.ylabel("Resíduos"); plt.title("Resíduos vs Ajustados (teste)")
-
-    # QQ-plot
-    fig_qq = plt.figure()
-    sm.ProbPlot(resid).qqplot(line="s")
-    plt.title("Q-Q Plot dos Resíduos (teste)")
-
-    # BP (homocedasticidade)
     try:
-        X_test_tr = pipe.named_steps["pre"].transform(X_test)
-        X_test_tr_sm = sm.add_constant(X_test_tr, has_constant="add")
-        bp_lm, bp_lmp, bp_f, bp_fp = het_breuschpagan(resid, X_test_tr_sm)
-    except Exception:
-        bp_lm = bp_lmp = bp_f = bp_fp = np.nan
-
-    summary.update({
-        "BP_LM": float(bp_lm) if np.isfinite(bp_lm) else np.nan,
-        "BP_pvalue": float(bp_lmp) if np.isfinite(bp_lmp) else np.nan,
-        "DW": float(sm.stats.stattools.durbin_watson(resid))
-    })
-
-    # Shapiro
-    try:
-        sh_w, sh_p = stats.shapiro(resid)
-        summary.update({"Shapiro_W": float(sh_w), "Shapiro_pvalue": float(sh_p)})
-    except Exception:
-        summary.update({"Shapiro_W": np.nan, "Shapiro_pvalue": np.nan})
-
-    # VIF numéricas (treino)
-    try:
-        num_features = pipe.named_steps["pre"].transformers_[0][2]
-        if len(num_features) >= 2:
-            X_train_num = pipe.named_steps["pre"].named_transformers_["num"].transform(X_train[num_features])
-            vif_df = _compute_vif(pd.DataFrame(X_train_num, columns=[f"NUM::{c}" for c in num_features]))
-        else:
-            vif_df = pd.DataFrame({"feature": [], "VIF": []})
-    except Exception:
-        vif_df = pd.DataFrame({"feature": [], "VIF": []})
-
-    # Coeficientes (no espaço transformado)
-    coef_rows = []
-    try:
-        mdl = pipe.named_steps["model"]
-        if hasattr(mdl, "coef_"):
-            out_cols = []
-            out_cols += [f"NUM::{c}" for c in num_features] if len(num_features) else []
-            cat_features = pipe.named_steps["pre"].transformers_[1][2]
-            if len(cat_features):
-                oh_names = pipe.named_steps["pre"].named_transformers_["cat"].get_feature_names_out(cat_features)
-                out_cols += list(oh_names)
-            for name, val in zip(out_cols, mdl.coef_):
-                coef_rows.append({"feature": name, "coef": float(val)})
-    except Exception:
-        pass
-    coef_df = pd.DataFrame(coef_rows).sort_values("coef", key=lambda s: s.abs(), ascending=False).reset_index(drop=True)
-
-    return summary, fig_res, fig_qq, vif_df, coef_df
-
-def _interpretation(summary: Dict, log_target: bool) -> str:
-    bullets = []
-    bullets.append(f"Modelo: {summary['model']} (alpha={summary['alpha']:.3f}) | log_target={summary['log_target']}")
-    bullets.append(f"R² (treino/teste): {summary['R2_train']:.3f} / {summary['R2_test']:.3f}")
-    bullets.append(f"RMSE (treino/teste): {summary['RMSE_train']:.2f} / {summary['RMSE_test']:.2f}")
-    bullets.append(f"MAE (treino/teste): {summary['MAE_train']:.2f} / {summary['MAE_test']:.2f}")
-    if not math.isnan(summary.get("BP_pvalue", np.nan)):
-        bullets.append(f"Breusch-Pagan p-valor: {summary['BP_pvalue']:.4f} (homocedasticidade)")
-    if not math.isnan(summary.get("Shapiro_pvalue", np.nan)):
-        bullets.append(f"Shapiro-Wilk p-valor: {summary['Shapiro_pvalue']:.4f} (normalidade)")
-    bullets.append(f"Durbin-Watson: {summary['DW']:.3f} (autocorrelação dos resíduos)")
-    advice = []
-    if summary.get("R2_test", 0) < 0.5:
-        advice.append("• R² baixo em teste: considere preditores adicionais/transformações.")
-    if not math.isnan(summary.get("BP_pvalue", np.nan)) and summary["BP_pvalue"] < 0.05:
-        advice.append("• Heterocedasticidade: avalie log(1+alvo), modelos robustos ou erros-padrão robustos.")
-    if not math.isnan(summary.get("Shapiro_pvalue", np.nan)) and summary["Shapiro_pvalue"] < 0.05:
-        advice.append("• Resíduos não-normais: verifique outliers, transformações e/ou Huber.")
-    txt = "### Resultados e Interpretação (resumo)\n\n" + "\n".join(bullets)
-    if advice: txt += "\n\n**Recomendações**\n" + "\n".join(advice)
-    if log_target: txt += "\n\n*Obs.: coeficientes no espaço log(1+Y) sugerem impactos percentuais aproximados.*"
-    return txt
-
-# =========================
-# UI (Gradio) — estilo anovaimob
-# =========================
-with gr.Blocks(title="Regressão Imobiliária — Ames (EN/PT)", css="""
-#hero { display:flex; align-items:center; gap:16px; margin-bottom:8px; }
-#hero img.logo { width:40px; height:40px; }
-#hero img.banner { max-height:120px; border-radius:12px; }
-.preset-row { gap: 8px; }
-""") as demo:
-
-    # Header com assets preservados
-    with gr.Row(elem_id="hero"):
-        gr.Image(ASSET_MARKER, label=None, show_label=False, elem_classes=["logo"])
-        gr.Image(ASSET_HERO, label=None, show_label=False, elem_classes=["banner"])
-
-    gr.Markdown("""
-# **Regressão Imobiliária — Ames (PPCA/UnB)**
-Este aplicativo executa **modelos de regressão** para explicar o preço de venda de imóveis (Ames Housing),
-em **duas versões da base**: *original (EN)* e *traduzida (PT)*.  
-Alinhei o fluxo ao seu **ANOVA app**: há **presets A/B/C** de preditores e a mesma organização visual.
-
-**Como usar**
-1. Escolha a **língua da base** (EN/PT). Por padrão, os CSVs locais são carregados de `data/ames.csv` e `data/ames_traduzido.csv`.
-2. Opcionalmente, faça **upload** de um CSV.
-3. Selecione **preditores** manualmente ou use os **botões de presets**.
-4. (Opcional) Escolha dois preditores para criar **interação**.
-5. Selecione o **modelo** (OLS/Ridge/Lasso/Robusto), ajuste `alpha` quando aplicável e rode a análise.
-
-> O app mostra: **EDA (hist/dispersões)**, **métricas** (R², RMSE, MAE), **diagnósticos** (Shapiro, Breusch-Pagan, Durbin-Watson),
-**VIF** e **coeficientes**, além de uma **interpretação automática**.
-""")
-
-    with gr.Row():
-        lang = gr.Radio(["PT", "EN"], value="PT", label="Base (Idioma)")
-        file_in = gr.File(label="Upload CSV (opcional)")
-
-    btn_load = gr.Button("Carregar Base")
-
-    df_state = gr.State()
-    target_state = gr.State()
-    all_cols_state = gr.State()
-    num_state = gr.State()
-    cat_state = gr.State()
-
-    with gr.Row():
-        target_txt = gr.Textbox(label="Coluna-alvo detectada", interactive=False)
-
-    with gr.Row():
-        predictors = gr.CheckboxGroup(choices=[], label="Selecione os preditores")
-
-    with gr.Row():
-        inter_a = gr.Dropdown(choices=[], label="Interação — A (opcional)")
-        inter_b = gr.Dropdown(choices=[], label="Interação — B (opcional)")
-
-    # Linha de presets ao estilo anovaimob
-    with gr.Row(elem_classes=["preset-row"]):
-        btn_preset_a = gr.Button("Preset A")
-        btn_preset_b = gr.Button("Preset B")
-        btn_preset_c = gr.Button("Preset C")
-        btn_reset    = gr.Button("Limpar seleção")
-
-    with gr.Row():
-        model_type = gr.Radio(["OLS", "Ridge", "Lasso", "Robusto"], value="OLS", label="Modelo")
-        alpha = gr.Slider(0.01, 50.0, value=1.0, step=0.01, label="alpha (Ridge/Lasso)")
-        log_target = gr.Checkbox(value=False, label="Aplicar log(1+alvo)")
-        test_size = gr.Slider(0.1, 0.4, value=0.2, step=0.05, label="Teste (%)")
-
-    run_btn = gr.Button("Executar Análise")
-
-    gr.Markdown("## Resultados")
-    summary_out = gr.Dataframe(label="Resumo de métricas", interactive=False)
-
-    with gr.Row():
-        fig_hist = gr.Plot(label="Histograma do alvo")
-        fig_res = gr.Plot(label="Resíduos vs Ajustados (teste)")
-        fig_qq = gr.Plot(label="Q-Q Plot dos resíduos (teste)")
-
-    gr.Markdown("### EDA — exemplos de dispersão (numéricas)")
-    scatters = gr.Gallery(label="Scatter plots", columns=4, height=300)
-
-    with gr.Row():
-        vif_out = gr.Dataframe(label="VIF (numéricas)")
-        coef_out = gr.Dataframe(label="Coeficientes (no espaço transformado)")
-
-    interp_out = gr.Markdown()
-
-    # --------- Callbacks ---------
-    def _on_load(language, file):
-        if file is not None:
-            df = pd.read_csv(file.name).dropna(axis=1, how="all").drop_duplicates()
-        else:
-            df = _load_df(language)
-
-        tgt = _detect_target_col(df, language)
-        num_cols, cat_cols = _split_features(df, tgt)
-
-        # Ordena colunas p/ UI; mantém alvo fora dos preditores
-        cols_sorted = [c for c in df.columns if c != tgt]
-
-        return (
-            df, tgt, df.columns.tolist(), num_cols, cat_cols,
-            tgt,
-            gr.update(choices=cols_sorted, value=[]),
-            gr.update(choices=df.columns.tolist()),
-            gr.update(choices=df.columns.tolist()),
-        )
-
-    btn_load.click(
-        _on_load,
-        inputs=[lang, file_in],
-        outputs=[df_state, target_state, all_cols_state, num_state, cat_state, target_txt, predictors, inter_a, inter_b],
-    )
-
-    # Presets — respeitando idioma EN/PT
-    def _apply_preset(language, all_cols, preset_key):
-        if not all_cols:
-            raise gr.Error("Carregue a base primeiro.")
-        if language == "EN":
-            if preset_key == "A": cols = PRESET_A_EN
-            elif preset_key == "B": cols = PRESET_B_EN
-            else: cols = PRESET_C_EN
-        else:
-            if preset_key == "A": cols = to_pt(PRESET_A_EN)
-            elif preset_key == "B": cols = to_pt(PRESET_B_EN)
-            else: cols = to_pt(PRESET_C_EN)
-        # filtra apenas os que existem na base
-        cols = [c for c in cols if c in all_cols]
-        return gr.update(value=cols)
-
-    btn_preset_a.click(_apply_preset, inputs=[lang, all_cols_state, gr.State("A")], outputs=[predictors])
-    btn_preset_b.click(_apply_preset, inputs=[lang, all_cols_state, gr.State("B")], outputs=[predictors])
-    btn_preset_c.click(_apply_preset, inputs=[lang, all_cols_state, gr.State("C")], outputs=[predictors])
-
-    def _reset_sel():
-        return gr.update(value=[])
-    btn_reset.click(_reset_sel, outputs=[predictors])
-
-    # Execução
-    def run_analysis(df, target_col, features, interA, interB, model, alpha, logy, test_sz):
-        if df is None or not isinstance(df, pd.DataFrame) or df.empty:
-            raise gr.Error("Carregue a base primeiro.")
         if target_col not in df.columns:
-            raise gr.Error("Coluna-alvo não encontrada na base.")
-        features = [f for f in (features or []) if f in df.columns]
-        if not features:
-            raise gr.Error("Selecione ao menos 1 preditor.")
-        summary, fig_resid, fig_qqp, vif_df, coef_df = _fit_model(
-            df, target_col, features, interA or "", interB or "",
-            model, alpha, logy, test_sz
+            return _msg_err("Alvo não encontrado."), None, None, pd.DataFrame(), pd.DataFrame(), ""
+
+        # Resolve 3 colunas reais a partir das etiquetas/aliases
+        feats = []
+        for lab in (labels_escolhidas or []):
+            col = resolve_feature(lab, df)
+            if col and col not in feats:
+                feats.append(col)
+        if len(feats) != 3:
+            return _msg_warn("Selecione exatamente 3 características válidas."), None, None, pd.DataFrame(), pd.DataFrame(), ""
+
+        # Define y (com opção de log)
+        y = pd.to_numeric(df[target_col], errors="coerce")
+        mask = y.notna()
+        X = df.loc[mask, feats].copy()
+        y = y.loc[mask]
+        if log_target:
+            y = np.log1p(y)
+
+        # Tipagem para o ColumnTransformer
+        num_cols = [c for c in X.columns if pd.api.types.is_numeric_dtype(X[c])]
+        cat_cols = [c for c in X.columns if not pd.api.types.is_numeric_dtype(X[c])]
+
+        pre = ColumnTransformer(
+            transformers=[
+                ("num", StandardScaler(), num_cols),
+                ("cat", OneHotEncoder(handle_unknown="ignore", sparse=False), cat_cols),
+            ],
+            remainder="drop",
         )
-        # EDA
-        num_cols, _ = _split_features(df, target_col)
-        fig_hist_ = _hist_target(df, target_col, logy)
-        figs_scatter = _scatter_examples(df, target_col, num_cols)
 
-        summary_df = pd.DataFrame([summary])
-        interp = _interpretation(summary, logy)
+        if modelo == "OLS":
+            mdl = LinearRegression()
+        elif modelo == "Ridge":
+            mdl = Ridge(alpha=alpha, random_state=42)
+        elif modelo == "Lasso":
+            mdl = Lasso(alpha=alpha, random_state=42, max_iter=10000)
+        else:
+            mdl = HuberRegressor()
 
-        return summary_df, fig_hist_, figs_scatter, fig_resid, fig_qqp, vif_df, coef_df, interp
+        pipe = Pipeline(steps=[("pre", pre), ("model", mdl)])
 
-    run_btn.click(
-        run_analysis,
-        inputs=[df_state, target_state, predictors, inter_a, inter_b, model_type, alpha, log_target, test_size],
-        outputs=[summary_out, fig_hist, scatters, fig_res, fig_qq, vif_out, coef_out, interp_out]
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=float(test_size), random_state=42
+        )
+        pipe.fit(X_train, y_train)
+
+        y_pred_tr = pipe.predict(X_train)
+        y_pred_te = pipe.predict(X_test)
+
+        rmse = lambda a, b: float(np.sqrt(mean_squared_error(a, b)))
+
+        summary = pd.DataFrame([{
+            "Modelo": modelo,
+            "alpha": float(alpha),
+            "log_target": bool(log_target),
+            "n_train": int(len(y_train)),
+            "n_test": int(len(y_test)),
+            "R2_train": float(r2_score(y_train, y_pred_tr)),
+            "R2_test": float(r2_score(y_test, y_pred_te)),
+            "RMSE_train": rmse(y_train, y_pred_tr),
+            "RMSE_test": rmse(y_test, y_pred_te),
+            "MAE_train": float(mean_absolute_error(y_train, y_pred_tr)),
+            "MAE_test": float(mean_absolute_error(y_test, y_pred_te)),
+        }])
+
+        # Gráficos diagnósticos
+        resid = y_test - y_pred_te
+
+        fig_res = plt.figure(figsize=(5.5, 4.2))
+        plt.scatter(y_pred_te, resid)
+        plt.axhline(0, linestyle="--")
+        plt.xlabel("Ajustados (teste)"); plt.ylabel("Resíduos")
+        plt.title("Resíduos vs Ajustados (teste)")
+        res_np = _fig_to_numpy(fig_res)
+
+        fig_qq = plt.figure(figsize=(5.0, 5.0))
+        sm.ProbPlot(resid).qqplot(line="s")
+        plt.title("Q-Q Plot dos Resíduos (teste)")
+        qq_np = _fig_to_numpy(fig_qq)
+
+        # Breusch-Pagan, Durbin-Watson, Shapiro
+        try:
+            X_test_tr = pipe.named_steps["pre"].transform(X_test)
+            X_test_tr_sm = sm.add_constant(X_test_tr, has_constant="add")
+            bp_lm, bp_lmp, bp_f, bp_fp = het_breuschpagan(resid, X_test_tr_sm)
+            bp_val = float(bp_lmp)
+        except Exception:
+            bp_val = float("nan")
+
+        try:
+            dw_val = float(sm.stats.stattools.durbin_watson(resid))
+        except Exception:
+            dw_val = float("nan")
+
+        try:
+            sh_w, sh_p = stats.shapiro(resid)
+            sh_v = float(sh_p)
+        except Exception:
+            sh_v = float("nan")
+
+        # Acrescenta diagnóstico estendido ao summary
+        summary["BP_pvalue"] = bp_val
+        summary["DW"] = dw_val
+        summary["Shapiro_pvalue"] = sh_v
+
+        # VIF apenas nas numéricas (em treino)
+        try:
+            if len(num_cols) >= 2:
+                X_train_num = pipe.named_steps["pre"].named_transformers_["num"].transform(X_train[num_cols])
+                vif_df = _compute_vif(pd.DataFrame(X_train_num, columns=[f"NUM::{c}" for c in num_cols]))
+            else:
+                vif_df = pd.DataFrame({"feature": [], "VIF": []})
+        except Exception:
+            vif_df = pd.DataFrame({"feature": [], "VIF": []})
+
+        # Coeficientes (no espaço transformado)
+        coef_rows = []
+        try:
+            mdl_f = pipe.named_steps["model"]
+            if hasattr(mdl_f, "coef_"):
+                out_cols = []
+                if num_cols:
+                    out_cols += [f"NUM::{c}" for c in num_cols]
+                if cat_cols:
+                    oh_names = pipe.named_steps["pre"].named_transformers_["cat"].get_feature_names_out(cat_cols)
+                    out_cols += list(oh_names)
+                for name, val in zip(out_cols, mdl_f.coef_):
+                    coef_rows.append({"feature": name, "coef": float(val)})
+        except Exception:
+            pass
+        coef_df = pd.DataFrame(coef_rows).sort_values("coef", key=lambda s: s.abs(), ascending=False).reset_index(drop=True)
+
+        # Interpretação curta
+        dicas = []
+        if summary.loc[0, "R2_test"] < 0.5:
+            dicas.append("• R² baixo em teste: inclua variáveis mais informativas e/ou transforme variáveis.")
+        if not math.isnan(summary.loc[0, "BP_pvalue"]) and summary.loc[0, "BP_pvalue"] < 0.05:
+            dicas.append("• Heterocedasticidade: tente log(1+alvo) e/ou modelo robusto (Huber).")
+        if not math.isnan(summary.loc[0, "Shapiro_pvalue"]) and summary.loc[0, "Shapiro_pvalue"] < 0.05:
+            dicas.append("• Resíduos não-normais: avalie outliers/transformações.")
+        interp = [
+            "### Interpretação (resumo)",
+            f"- Modelo: **{modelo}** | alpha={summary.loc[0,'alpha']:.3f} | log_target={bool(summary.loc[0,'log_target'])}",
+            f"- R² treino/teste: **{summary.loc[0,'R2_train']:.3f} / {summary.loc[0,'R2_test']:.3f}**",
+            f"- RMSE treino/teste: **{_fmt_num_pt(summary.loc[0,'RMSE_train'])} / {_fmt_num_pt(summary.loc[0,'RMSE_test'])}**",
+            f"- MAE treino/teste: **{_fmt_num_pt(summary.loc[0,'MAE_train'])} / {_fmt_num_pt(summary.loc[0,'MAE_test'])}**",
+            f"- Breusch-Pagan p: **{summary.loc[0,'BP_pvalue']:.4f}** | Durbin-Watson: **{summary.loc[0,'DW']:.3f}** | Shapiro p: **{summary.loc[0,'Shapiro_pvalue']:.4f}**",
+        ]
+        if dicas:
+            interp.append("**Recomendações**")
+            interp.extend(dicas)
+        if log_target:
+            interp.append("*Obs.: coeficientes no espaço log(1+Y) sugerem impactos percentuais aproximados.*")
+        interp_md = "\n".join(interp)
+
+        return "", res_np, qq_np, summary, vif_df, interp_md
+
+    except Exception as e:
+        return _msg_err(f"Erro na regressão: {e}\n{traceback.format_exc()}"), None, None, pd.DataFrame(), pd.DataFrame(), ""
+
+# --------------------------
+# PRESETS — iguais ao anovaimob (etiquetas de exibição)
+# --------------------------
+
+PRESETS = {
+    "A – Bairro / Estilo da Casa / Tipo de Telhado": [
+        "Bairro", "Estilo da Casa", "Tipo de Telhado"
+    ],
+    "B – Aquecimento / Elétrica / Ar Condicionado Central": [
+        "Aquecimento", "Elétrica", "Ar Condicionado Central"
+    ],
+    "C – Ano de Construção (Q1..Q4) / Ano de Reforma (Q1..Q4) / Condição Geral": [
+        "Ano de Construção (Q1..Q4)", "Ano de Reforma (Q1..Q4)", "Condição Geral"
+    ],
+}
+
+def validar_features(df: pd.DataFrame, labels: List[str]) -> Tuple[List[str], List[str]]:
+    ok, faltando = [], []
+    for lab in labels:
+        if resolve_feature(lab, df) is not None:
+            ok.append(lab)
+        else:
+            faltando.append(lab)
+    return ok, faltando
+
+# --------------------------
+# CALLBACKS UI
+# --------------------------
+
+def ui_run(arquivo, modelo, alpha, log_target, test_size, chosen_tags):
+    df, msg = carregar_dados(arquivo)
+    empty_df = pd.DataFrame()
+    none_img = None
+    empty_txt = ""
+
+    if df is None:
+        return (msg, empty_txt, none_img, none_img, empty_df, empty_df, empty_txt)
+
+    target_col = detectar_target(df)
+    if target_col is None:
+        return (_msg_err("Não encontrei a coluna alvo (ex.: 'SalePrice' ou 'Preço de Venda')."),
+                empty_txt, none_img, none_img, empty_df, empty_df, empty_txt)
+
+    # EDA do alvo
+    resumo_alvo, hist_np = eda_alvo(df, target_col)
+    status = (msg + "\n\n" + resumo_alvo) if msg else resumo_alvo
+
+    selected = list(chosen_tags or [])
+    selected_ok, faltando = validar_features(df, selected)
+    if faltando:
+        status += "\n\n" + _msg_warn(f"As seguintes características não foram encontradas na base: {', '.join(faltando)}")
+
+    # Ajuste da regressão (exige 3)
+    if len(selected_ok) == 3:
+        err, img_res, img_qq, tab_summary, tab_vif, interp_md = ajustar_regressao(
+            df, target_col, selected_ok, str(modelo), float(alpha), bool(log_target), float(test_size)
+        )
+        if err:
+            status += "\n\n" + err
+        return (status, interp_md, hist_np, img_res, tab_summary, tab_vif, img_qq)
+
+    else:
+        status += "\n\n" + _msg_warn("Selecione **exatamente 3** características para rodar a regressão.")
+        return (status, empty_txt, hist_np, none_img, empty_df, empty_df, none_img)
+
+def on_tags_change(selected_list):
+    n = 0 if selected_list is None else len(selected_list)
+    return gr.update(interactive=(n == 3))
+
+def on_preset_change(preset_key, df_tag_labels):
+    chosen_display = PRESETS.get(preset_key, [])
+    # Mantém apenas etiquetas que existem na UI
+    chosen_display = [x for x in chosen_display if x in df_tag_labels]
+    return (
+        gr.update(value=chosen_display, choices=df_tag_labels),
+        gr.update(interactive=(len(chosen_display) == 3))
     )
 
+def ui_clear():
+    empty_df = pd.DataFrame()
+    none_img = None
+    empty_txt = ""
+    return (
+        empty_txt,   # status
+        empty_txt,   # interp
+        none_img,    # hist
+        none_img,    # resíduos
+        empty_df,    # summary
+        empty_df,    # vif
+        none_img,    # qq
+        gr.update(interactive=False),  # btn
+        gr.update(value=[]),           # tags
+        gr.update(value=None)          # preset
+    )
+
+# --------------------------
+# UI — Blocks (mesmo padrão do anovaimob)
+# --------------------------
+
+with gr.Blocks(title="REGRESSÃO — Ames Housing (UnB/PPCA)", css=CUSTOM_CSS) as demo:
+    # Logos/id visual preservados
+    with gr.Column():
+        if _file_or_none(ASSETS["top_logo"]):
+            gr.Image(value=ASSETS["top_logo"], show_download_button=False, interactive=False, label="", height=140)
+        if _file_or_none(ASSETS["ppca_logo"]):
+            gr.Image(value=ASSETS["ppca_logo"], show_download_button=False, interactive=False, label="", height=60)
+
+    gr.Markdown(HEADER_MD)
+
+    with gr.Row():
+        with gr.Column(scale=1):
+            arquivo = gr.File(label="Envie o CSV (opcional; se data/ames*.csv existir, carrega automático)")
+
+            modelo = gr.Radio(
+                label="Modelo de Regressão",
+                choices=["OLS", "Ridge", "Lasso", "Robusto"],
+                value="OLS"
+            )
+            alpha = gr.Slider(0.01, 50.0, value=1.0, step=0.01, label="alpha (Ridge/Lasso)")
+            log_target = gr.Checkbox(value=False, label="Aplicar log(1+alvo)")
+            test_size = gr.Slider(0.10, 0.40, value=0.20, step=0.05, label="Teste (%)")
+
+            preset = gr.Radio(
+                label="Situações pré-definidas",
+                choices=list(PRESETS.keys()),
+                value=None
+            )
+            tags = gr.CheckboxGroup(
+                label="Características (escolha exatamente 3)",
+                choices=list(FEATURE_ALIASES.keys()),
+                value=[]
+            )
+
+            with gr.Row():
+                btn = gr.Button("RODAR", variant="primary", interactive=False)
+                btn_clear = gr.Button("Limpar", variant="secondary")
+
+        with gr.Column(scale=2):
+            status_md = gr.Markdown()
+            interp_md = gr.Markdown()
+
+            gr.Markdown("### EDA do alvo (Preço de venda / SalePrice)")
+            img_hist = gr.Image(type="numpy", label="Histograma do alvo",
+                                interactive=False, show_download_button=False)
+
+            gr.Markdown("---")
+            gr.Markdown("## Diagnóstico do ajuste")
+            with gr.Row():
+                img_res = gr.Image(type="numpy", label="Resíduos vs Ajustados (teste)",
+                                   interactive=False, show_download_button=False)
+                img_qq  = gr.Image(type="numpy", label="Q-Q Plot (teste)",
+                                   interactive=False, show_download_button=False)
+            with gr.Row():
+                out_sum = gr.Dataframe(label="Resumo de Métricas", wrap=True)
+                out_vif = gr.Dataframe(label="VIF (numéricas)", wrap=True)
+
+    # Clique do botão principal
+    btn.click(
+        fn=ui_run,
+        inputs=[arquivo, modelo, alpha, log_target, test_size, tags],
+        outputs=[status_md, interp_md, img_hist, img_res, out_sum, out_vif, img_qq]
+    )
+
+    # Habilita/desabilita o botão quando o usuário muda as tags
+    tags.change(fn=on_tags_change, inputs=[tags], outputs=[btn])
+
+    # Aplicar preset: troca seleção de 'tags' e já define o estado do botão
+    preset.change(
+        fn=on_preset_change,
+        inputs=[preset, gr.State(list(FEATURE_ALIASES.keys()))],
+        outputs=[tags, btn]
+    )
+
+    # Botão para limpar tudo
+    btn_clear.click(
+        fn=ui_clear,
+        inputs=None,
+        outputs=[status_md, interp_md, img_hist, img_res, out_sum, out_vif, img_qq, btn, tags, preset]
+    )
+
+    gr.Markdown(FOOTER_MD)
+
+# --------------------------
+# LAUNCH
+# --------------------------
 if __name__ == "__main__":
-    demo.launch()
+    demo.launch(server_name="0.0.0.0", server_port=int(os.getenv("PORT", 7860)))
